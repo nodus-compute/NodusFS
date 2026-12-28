@@ -112,6 +112,7 @@ fn append_trend_rows(trend_path: &str, report: &Value) {
         ("nodusfs.w3_context_read_p50_ns".into(), n["w3"]["read_p50_ns"].as_f64().unwrap_or(0.0), "ns"),
         ("nodusfs.w4_write_ops_per_s".into(), n["w4"]["write_ops_per_s"].as_f64().unwrap_or(0.0), "ops/s"),
         ("nodusfs.w4_write_ops_per_s_level1".into(), n["w4"]["write_ops_per_s_compression_level1"].as_f64().unwrap_or(0.0), "ops/s"),
+        ("nodusfs.w4b_growing_append_ops_per_s".into(), n["w4b"]["growing_append_ops_per_s"].as_f64().unwrap_or(0.0), "ops/s"),
         ("nodusfs.w5_dedup_ratio".into(), n["w5"]["dedup_ratio_by_bytes"].as_f64().unwrap_or(0.0), "ratio"),
         ("nodusfs.w7_teardown_us".into(), n["w7"]["per_session_us"].as_f64().unwrap_or(0.0), "us"),
     ];
@@ -155,6 +156,7 @@ fn print_summary(report: &Value) {
 #[derive(Debug, Clone, Copy)]
 struct Scale {
     w4_files: usize,
+    w4b_appends: usize,
     w2_files: usize,
     w5_sessions: usize,
     w3_iters: usize,
@@ -163,9 +165,9 @@ struct Scale {
 impl Scale {
     fn quick(quick: bool) -> Scale {
         if quick {
-            Scale { w4_files: 2_000, w2_files: 1_000, w5_sessions: 8, w3_iters: 200 }
+            Scale { w4_files: 2_000, w4b_appends: 800, w2_files: 1_000, w5_sessions: 8, w3_iters: 200 }
         } else {
-            Scale { w4_files: 5_000, w2_files: 2_000, w5_sessions: 8, w3_iters: 400 }
+            Scale { w4_files: 5_000, w4b_appends: 2_400, w2_files: 2_000, w5_sessions: 8, w3_iters: 400 }
         }
     }
 }
@@ -411,6 +413,21 @@ fn run_apfs_baselines(report: &mut Value, work: &Path, tree: &Path, big: &Path, 
             }
         }));
     }
+    // W4b growing-file appends on APFS: one file appended N times. The
+    // append syscall is O(append) by construction, so this is the
+    // head-to-head target for the tail-only path (the rechunk path pays
+    // O(file) per op on the same shape).
+    let grow_path = w4dir.join("growing.log");
+    std::fs::write(&grow_path, body_text(91000, 2048)).unwrap();
+    let mut grow_times = Vec::new();
+    for i in 0..scale.w4b_appends {
+        let data = body_text(82000 + i as u64, 512);
+        grow_times.push(time_ns(|| {
+            if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(&grow_path) {
+                let _ = f.write_all(&data);
+            }
+        }));
+    }
     // W2 materialize-equivalent on the big tree: full copy (cp -R) and
     // APFS clone (cp -c), timed per op.
     let mut big_copy_times = Vec::new();
@@ -459,6 +476,7 @@ fn run_apfs_baselines(report: &mut Value, work: &Path, tree: &Path, big: &Path, 
         "w3_context_read_p95_us": percentile(read_times, 0.95) / 1000,
         "w4_write_ops_per_s": scale.w4_files as f64 / (write_times.iter().sum::<u64>() as f64 / 1e9),
         "w4_append_ops_per_s": scale.w4_files as f64 / (append_times.iter().sum::<u64>() as f64 / 1e9),
+        "w4b_growing_append_ops_per_s": scale.w4b_appends as f64 / (grow_times.iter().sum::<u64>() as f64 / 1e9),
         "fixture_logical_bytes": logical,
         "label": "measured",
     });
@@ -630,6 +648,13 @@ fn nodus_store_at(work: &Path, name: &str, journal: bool, budget: u64, use_pack:
 fn run_nodusfs_phases(report: &mut Value, work: &Path, tree: &Path, big: &Path, scale: &Scale) {
     let b = &mut report["nodusfs"];
 
+    fn append_path_label() -> &'static str {
+        if std::env::var("NODUSFS_APPEND_TAIL").as_deref() == Ok("0") { "rechunk" } else { "tail" }
+    }
+    fn group_commit_label() -> bool {
+        std::env::var("NODUSFS_GROUP_COMMIT").as_deref() != Ok("0")
+    }
+
     // Setup: seal the fixture tree once (the "one clone" cost), untimed.
     let main = nodus_store(work, "main-store", true, 256 * 1024 * 1024, true);
     let base = main.seal_snapshot(tree).unwrap();
@@ -731,8 +756,35 @@ fn run_nodusfs_phases(report: &mut Value, work: &Path, tree: &Path, big: &Path, 
         b["w4"] = json!({
             "write_ops_per_s": scale.w4_files as f64 / (write_times.iter().sum::<u64>() as f64 / 1e9),
             "append_ops_per_s": scale.w4_files as f64 / (append_times.iter().sum::<u64>() as f64 / 1e9),
-            "write_ops_per_s_compression_level1": scale.w4_files as f64 / (l1_times.iter().sum::<u64>() as f64 / 1e9),
+            "append_path": append_path_label(),
             "bytes_written": vs.bytes_written,
+            "bytes_note": "appends count the appended bytes only on the tail path (the rechunk path counts the whole rewritten file, as before)",
+            "write_ops_per_s_compression_level1": scale.w4_files as f64 / (l1_times.iter().sum::<u64>() as f64 / 1e9),
+            "label": "measured",
+        });
+    }
+
+    // W4b growing-file appends (the transcript/ledger shape): ONE file,
+    // appended N times. This is the regime the tail-only path exists for:
+    // a rechunking append costs O(file) per op here, a tail-only one
+    // O(append). The APFS baseline row for the same shape is in
+    // run_apfs_baselines (an O(append) syscall by construction).
+    {
+        let mut view = open_session_on(&main, None).unwrap();
+        view.write("ledger/main.log", &body_text(91000, 2048)).unwrap();
+        let mut grow_times = Vec::new();
+        for i in 0..scale.w4b_appends {
+            let data = body_text(82000 + i as u64, 512);
+            grow_times.push(time_ns(|| {
+                view.append("ledger/main.log", &data).unwrap();
+            }));
+        }
+        b["w4b"] = json!({
+            "file": "ledger/main.log",
+            "appends": scale.w4b_appends,
+            "final_size_bytes": 2048 + scale.w4b_appends as u64 * 512,
+            "growing_append_ops_per_s": scale.w4b_appends as f64 / (grow_times.iter().sum::<u64>() as f64 / 1e9),
+            "append_path": append_path_label(),
             "label": "measured",
         });
     }
@@ -949,6 +1001,7 @@ fn run_nodusfs_phases(report: &mut Value, work: &Path, tree: &Path, big: &Path, 
                 "s1_bus_roundtrip_p95_us": percentile(rounds, 0.95) / 1000,
                 "s1_uds_pingpong_p50_us": percentile(uds_times.clone(), 0.5) / 1000,
                 "s1_uds_pingpong_p95_us": percentile(uds_times, 0.95) / 1000,
+                "group_commit": group_commit_label(),
                 "s2_tokens_per_message_fs_bus": 0,
                 "s2_tokens_per_message_words_in_prompt_est": payload_tokens_est,
                 "s2_labels": "tokens row: 0 is arithmetic (the payload never enters a prompt); the words-in-prompt row is estimated at 4 chars/token; the LLM-path latency baseline is the published ~2.5 s/turn orchestration median, not measured here",
@@ -997,6 +1050,7 @@ fn run_nodusfs_phases(report: &mut Value, work: &Path, tree: &Path, big: &Path, 
             }
             b["swarm_scaling"] = json!({
                 "sweep": scaling,
+                "group_commit": group_commit_label(),
                 "note": "each writer holds its own session; publishes rebase onto the moving head; message bodies share an 8 KiB prefix so cross-agent artifact overlap is priced in the dedup column",
                 "label": "measured",
             });

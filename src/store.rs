@@ -148,6 +148,24 @@ pub(crate) struct Refs {
     pub layer: HashMap<Addr, u64>,
 }
 
+/// Group commit state (the swarm publish lever): concurrent writers join
+/// one fdatasync instead of each paying their own. `next_epoch` hands out
+/// join tickets, `done_epoch` marks every ticket a completed sync covers
+/// (invariant: ticket t is covered iff t <= done_epoch), `syncing` says a
+/// leader's fdatasync is in flight.
+#[derive(Debug, Default)]
+struct GroupSyncState {
+    next_epoch: u64,
+    done_epoch: u64,
+    syncing: bool,
+}
+
+#[derive(Debug, Default)]
+struct GroupSync {
+    state: Mutex<GroupSyncState>,
+    cv: std::sync::Condvar,
+}
+
 pub struct NodusStore {
     pub cfg: StoreConfig,
     /// The swarm communication bus: a generation counter bumped on every
@@ -163,6 +181,9 @@ pub struct NodusStore {
     pack_build: Mutex<()>,
     ram: Mutex<RamTier>,
     pub(crate) refs: Mutex<Refs>,
+    /// The group committer: batching the durability point across
+    /// concurrent writers (see sync_data_grouped).
+    group: GroupSync,
     pub(crate) layers: Mutex<HashMap<String, Arc<LayerManifest>>>,
     pub(crate) pack_cache: Mutex<HashMap<String, Arc<crate::layer::Pack>>>,
     pub(crate) stats: Mutex<StatsInner>,
@@ -195,6 +216,7 @@ impl NodusStore {
             pack_build: Mutex::new(()),
             ram: Mutex::new(RamTier::new(budget)),
             refs: Mutex::new(Refs::default()),
+            group: GroupSync::default(),
             layers: Mutex::new(HashMap::new()),
             pack_cache: Mutex::new(HashMap::new()),
             stats: Mutex::new(StatsInner::default()),
@@ -282,6 +304,62 @@ impl NodusStore {
     /// session drop, so the journal never references unwritten data.
     pub(crate) fn sync_data(&self) -> Result<(), FsError> {
         self.segments.lock().unwrap().sync()
+    }
+
+    /// Group commit: ONE fdatasync covers every writer whose segment
+    /// frames were already in the file when the sync started. A writer
+    /// joins (takes a ticket) after its frames are written, then either
+    /// leads the batch's sync or waits on the condvar until its ticket is
+    /// covered. The waiting writer holds NO other store lock, so batch
+    /// formation and segment appends keep moving while a sync runs; the
+    /// leader dups the fd and syncs without pinning the segments mutex.
+    /// The durability ordering contract is unchanged: the segment syncs
+    /// before the caller's manifest publish.
+    pub(crate) fn sync_data_grouped(&self) -> Result<(), FsError> {
+        let my = {
+            let mut s = self.group.state.lock().unwrap();
+            s.next_epoch += 1;
+            s.next_epoch
+        };
+        loop {
+            let hi = {
+                let mut s = self.group.state.lock().unwrap();
+                if s.done_epoch >= my {
+                    return Ok(());
+                }
+                if s.syncing {
+                    // A sync is in flight; my ticket rides the next batch
+                    // (its frames were written after that sync started, so
+                    // only a fresh sync can cover them).
+                    s = self.group.cv.wait_while(s, |st| st.done_epoch < my && st.syncing).unwrap();
+                    continue;
+                }
+                // I lead this batch. Every ticket handed out so far
+                // (1..=next_epoch) joined under this same mutex after its
+                // frames were written, so one sync covers them all.
+                s.syncing = true;
+                let hi = s.next_epoch;
+                drop(s);
+                hi
+            };
+            let res = {
+                let seg = self.segments.lock().unwrap();
+                match seg.writer_file() {
+                    Some(f) => match f.try_clone() {
+                        Ok(dup) => dup.sync_data().map_err(FsError::Io),
+                        Err(e) => Err(FsError::Io(e)),
+                    },
+                    None => Ok(()), // nothing in the open tail: nothing to sync
+                }
+            };
+            let mut s = self.group.state.lock().unwrap();
+            s.syncing = false;
+            if res.is_ok() {
+                s.done_epoch = s.done_epoch.max(hi);
+            }
+            self.group.cv.notify_all();
+            res?;
+        }
     }
 
     /// Read one chunk: RAM tier first, then the segment store, then the
@@ -414,8 +492,15 @@ impl NodusStore {
     /// syncs BEFORE this publish; the metadata page-cache window is a
     /// documented known gap, not a silent one.
     pub(crate) fn write_manifest_atomically(mpath: &Path, manifest: &LayerManifest) -> Result<(), FsError> {
+        let bytes = serde_json::to_vec(manifest).unwrap();
+        Self::write_manifest_bytes_atomically(mpath, &bytes)
+    }
+
+    /// The byte-level form (group commit pre-encodes the manifest outside
+    /// the swarm lock so the publish's critical section is write + rename).
+    pub(crate) fn write_manifest_bytes_atomically(mpath: &Path, bytes: &[u8]) -> Result<(), FsError> {
         let tmp = mpath.with_extension("tmp");
-        std::fs::write(&tmp, serde_json::to_vec(manifest).unwrap())?;
+        std::fs::write(&tmp, bytes)?;
         std::fs::rename(&tmp, mpath)?;
         Ok(())
     }
@@ -487,9 +572,13 @@ impl NodusStore {
 
     /// Publish a manifest as the swarm namespace's new head (compare-and-
     /// swap when `expect` is given). Atomic under the swarm lock; bumps the
-    /// bus generation and wakes every in-process waiter. Returns the new
-    /// head id (manifests dedup: republishing an identical tree is a no-op
-    /// that still notifies — content, not identity, is the swarm's truth).
+    /// bus generation and wakes every in-process waiter. Manifests dedup:
+    /// republishing an identical tree is a no-op that still notifies
+    /// (content, not identity, is the swarm's truth). The durability
+    /// point runs here: the segment store fdatasyncs before the manifest
+    /// bytes hit the page cache, so the journal never references unwritten
+    /// data. Group-committing publishers call publish_cas instead, after
+    /// one batched sync covers them (Session::commit_to_swarm).
     pub fn swarm_commit(
         &self,
         ns: &str,
@@ -497,6 +586,40 @@ impl NodusStore {
         expect: Option<&LayerId>,
     ) -> Result<LayerId, FsError> {
         let _guard = self.swarm_lock.lock().unwrap();
+        let bytes = serde_json::to_vec(&manifest).unwrap();
+        self.cas_publish_locked(ns, manifest, expect, true, &bytes)
+    }
+
+    /// The group-commit publish form: the SAME CAS + publish under the
+    /// swarm lock, minus the per-publish fdatasync. The caller already
+    /// synced through the group committer, so the durability ordering
+    /// (segment sync before manifest publish) holds; a CAS retry
+    /// re-publishes without a second sync because a rebase adds no new
+    /// frames. The manifest's JSON is encoded BEFORE the lock so the
+    /// critical section is write + rename only.
+    pub(crate) fn publish_cas(
+        &self,
+        ns: &str,
+        manifest: crate::layer::LayerManifest,
+        expect: Option<&LayerId>,
+    ) -> Result<LayerId, FsError> {
+        let bytes = serde_json::to_vec(&manifest).unwrap();
+        let _guard = self.swarm_lock.lock().unwrap();
+        self.cas_publish_locked(ns, manifest, expect, false, &bytes)
+    }
+
+    /// CAS check, manifest publish, head move: the caller holds the swarm
+    /// lock. `sync` runs the plain per-publish fdatasync (the claim and
+    /// seed path: one publisher at a time under this lock, so there is no
+    /// batch to join there); group-committing callers pass false.
+    fn cas_publish_locked(
+        &self,
+        ns: &str,
+        manifest: crate::layer::LayerManifest,
+        expect: Option<&LayerId>,
+        sync: bool,
+        bytes: &[u8],
+    ) -> Result<LayerId, FsError> {
         let current = self.swarm_head(ns)?;
         if let (Some(e), Some(c)) = (expect, &current) {
             if e != c {
@@ -508,10 +631,19 @@ impl NodusStore {
         let id = manifest.layer.clone();
         let mpath = self.cfg.root.join("layers").join(format!("{}.json", id.0));
         if !mpath.exists() {
-            self.sync_data()?;
-            Self::write_manifest_atomically(&mpath, &manifest)?;
+            if sync {
+                self.sync_data()?;
+            }
+            Self::write_manifest_bytes_atomically(&mpath, bytes)?;
         }
         self.add_layer_to_cache(Arc::new(manifest));
+        self.publish_head(ns, &id)?;
+        Ok(id)
+    }
+
+    /// The shared publish tail: head rename, bus generation bump and wake,
+    /// journal record.
+    fn publish_head(&self, ns: &str, id: &LayerId) -> Result<(), FsError> {
         let dir = self.swarm_ns_path(ns);
         std::fs::create_dir_all(&dir)?;
         let head = dir.join("head");
@@ -528,7 +660,7 @@ impl NodusStore {
                 "path": ns, "layer": id.0, "bytes": 0,
             }));
         }
-        Ok(id)
+        Ok(())
     }
 
     /// Block until the swarm generation exceeds `after` (or the timeout
@@ -817,5 +949,59 @@ mod ram_tier_tests {
         t.put("d".to_string(), Arc::from(vec![0u8; 100])); // evicts b (LRU), not a
         assert!(t.map.contains_key("a"), "recently used chunk survives");
         assert!(!t.map.contains_key("b"));
+    }
+}
+
+#[cfg(test)]
+mod group_sync_tests {
+    use super::*;
+
+    /// N threads x K batched syncs with real segment frames underneath:
+    /// every joiner terminates Ok, and a reopened store serves every chunk
+    /// the batch covered (the tail scan is the authority; the grouped sync
+    /// must never leave the writer's bookkeeping inconsistent).
+    #[test]
+    fn batched_sync_completes_for_every_joiner_and_reopens_clean() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = NodusStore::open(StoreConfig::new(dir.path().join("store"))).unwrap();
+        let (n, k) = (12u64, 30u64);
+        let mut handles = Vec::new();
+        for w in 0..n {
+            let s = store.clone();
+            handles.push(std::thread::spawn(move || {
+                for i in 0..k {
+                    let data = vec![((w * 31 + i) % 251) as u8 + 1; 700];
+                    let addr = s.put_chunk(&data).unwrap();
+                    s.sync_data_grouped().unwrap();
+                    // The chunk this thread just synced must read back.
+                    assert_eq!(s.get_chunk(&addr).unwrap().as_ref(), data.as_slice());
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        // Reopen from disk: every frame recovers through the tail scan.
+        let reopened = NodusStore::open(StoreConfig::new(dir.path().join("store"))).unwrap();
+        for w in 0..n {
+            for i in 0..k {
+                let data = vec![((w * 31 + i) % 251) as u8 + 1; 700];
+                let addr = crate::chunk::addr_of(&data);
+                assert_eq!(reopened.get_chunk(&addr).unwrap().as_ref(), data.as_slice());
+            }
+        }
+    }
+
+    /// A solo grouped sync behaves exactly like the plain one (the leader
+    /// of a batch of one): the W lanes' single-writer costs stay honest.
+    #[test]
+    fn solo_grouped_sync_matches_the_plain_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = NodusStore::open(StoreConfig::new(dir.path().join("store"))).unwrap();
+        let addr = store.put_chunk(b"payload bytes").unwrap();
+        store.sync_data_grouped().unwrap();
+        store.sync_data().unwrap();
+        let reopened = NodusStore::open(StoreConfig::new(dir.path().join("store"))).unwrap();
+        assert!(reopened.get_chunk(&addr).unwrap().as_ref() == b"payload bytes");
     }
 }

@@ -78,6 +78,10 @@ pub struct EntryStat {
 pub struct ViewStats {
     pub reads: u64,
     pub writes: u64,
+    /// Append ops this session ran (one per append; the appended bytes land
+    /// in bytes_written).
+    #[serde(default)]
+    pub appends: u64,
     pub deletes: u64,
     pub bytes_read: u64,
     pub bytes_written: u64,
@@ -171,8 +175,11 @@ pub trait AgentFs: Send + Sync {
 pub trait AgentView: Send {
     fn read(&self, path: &str) -> Result<Vec<u8>, FsError>;
     fn write(&mut self, path: &str, data: &[u8]) -> Result<(), FsError>;
-    /// Appends are the transcript/ledger shape; v0 implements them as
-    /// read+re-chunk+write (the tail-chunk optimization is a v1 note).
+    /// Appends are the transcript/ledger shape. The v1.1 write path is
+    /// tail-only: the file's shared prefix chunks stay intact and only the
+    /// appended bytes are chunked and stored, so an append costs
+    /// O(append), not O(file). The pre-tail read+re-chunk path stays
+    /// available behind the NODUSFS_APPEND_TAIL=0 measurement toggle.
     fn append(&mut self, path: &str, data: &[u8]) -> Result<(), FsError>;
     fn delete(&mut self, path: &str) -> Result<(), FsError>;
     fn stat(&self, path: &str) -> Option<EntryStat>;

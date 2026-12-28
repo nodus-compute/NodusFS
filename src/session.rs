@@ -157,13 +157,84 @@ impl crate::AgentView for Session {
     }
 
     fn append(&mut self, path: &str, data: &[u8]) -> Result<(), FsError> {
-        // v0: read + re-chunk + write. The whole file re-chunks, but dedup
-        // keeps every unchanged chunk (only the tail chunk differs), so an
-        // append's real storage cost is the tail. A tail-only chunk edit is
-        // the v1 optimization.
-        let mut all = self.read(path).unwrap_or_default();
-        all.extend_from_slice(data);
-        self.write(path, &all)
+        if path.is_empty() || path.contains("..") || path.starts_with('/') {
+            return Err(FsError::Corrupt(format!("bad path {path:?}")));
+        }
+        self.stats.borrow_mut().appends += 1;
+        // Measurement toggle: the pre-tail path (read + re-chunk + write)
+        // kept for per-change attribution in the bench (same convention as
+        // NODUSFS_WRITE_NO_BATCH). It re-chunks the whole file, so an
+        // append costs O(file) on it and O(append) on the tail path.
+        if std::env::var("NODUSFS_APPEND_TAIL").as_deref() == Ok("0") {
+            let mut all = self.read(path).unwrap_or_default();
+            all.extend_from_slice(data);
+            return self.write(path, &all);
+        }
+        // Tail-only append: the entry's shared prefix chunks stay intact;
+        // only the appended bytes are chunked and stored, so the op costs
+        // O(append) instead of O(file). bytes_written counts the appended
+        // bytes here (the rechunk path counts the whole rewritten file, as
+        // it always did).
+        if data.is_empty() {
+            // Preserve the create-on-append edge (the POSIX open+write(0)
+            // shape): the entry starts as the base entry's chunks, or empty.
+            if self.overlay.get(path).is_none_or(|e| e.deleted) {
+                let (chunks, size) = self
+                    .base_entry(path)
+                    .map(|b| (b.chunks, b.size))
+                    .unwrap_or_default();
+                self.overlay.insert(
+                    path.to_string(),
+                    OverlayEntry { chunks, size, deleted: false },
+                );
+            }
+            // An append of nothing still journals: one record per session
+            // op is the provenance contract.
+            let seq = self.next_seq();
+            self.store.record_journal_op(&self.session_id, seq, "append", path, &[], 0);
+            return Ok(());
+        }
+        let addrs = if std::env::var("NODUSFS_WRITE_NO_BATCH").is_ok() {
+            let mut chunks = Vec::new();
+            for c in crate::chunk::chunk_bytes(data) {
+                chunks.push(self.store.put_chunk(c)?);
+            }
+            chunks
+        } else {
+            self.store.put_chunks(&crate::chunk::chunk_bytes(data))?
+        };
+        // Live overlay entries extend IN PLACE: cloning the chunk list per
+        // append would make a growing transcript O(chunks) per op again.
+        match self.overlay.get_mut(path) {
+            Some(e) if !e.deleted => {
+                e.chunks.extend(addrs.iter().cloned());
+                e.size += data.len() as u64;
+            }
+            // A deleted overlay entry, a base-layer entry, or a fresh path:
+            // seed the overlay entry once (the base chunk list clones once,
+            // not per append); later appends take the in-place arm.
+            _ => {
+                let (mut chunks, size) = match self.overlay.get_mut(path) {
+                    Some(e) => (std::mem::take(&mut e.chunks), e.size),
+                    None => self
+                        .base_entry(path)
+                        .map(|b| (b.chunks, b.size))
+                        .unwrap_or_default(),
+                };
+                chunks.extend(addrs.iter().cloned());
+                self.overlay.insert(
+                    path.to_string(),
+                    OverlayEntry { chunks, size: size + data.len() as u64, deleted: false },
+                );
+            }
+        }
+        let seq = self.next_seq();
+        {
+            let mut st = self.stats.borrow_mut();
+            st.bytes_written += data.len() as u64;
+        }
+        self.store.record_journal_op(&self.session_id, seq, "append", path, &addrs, data.len() as u64);
+        Ok(())
     }
 
     fn delete(&mut self, path: &str) -> Result<(), FsError> {
@@ -236,7 +307,9 @@ impl crate::AgentView for Session {
         // Durability ordering (the documented contract): the segment store
         // syncs BEFORE the manifest is published and the journal records
         // the commit, so the journal never references unwritten data.
-        self.store.sync_data()?;
+        // Group commit: concurrent committers share one fdatasync (a solo
+        // committer leads its own batch, so the solo cost is unchanged).
+        self.store.sync_data_grouped()?;
         for e in &manifest.entries {
             for c in &e.chunks {
                 if self.floating.get(c).copied().unwrap_or(0) > 0 {
@@ -291,7 +364,8 @@ impl Drop for Session {
         }
         self.floating.clear();
         self.store.sessions_open.fetch_sub(1, Ordering::Relaxed);
-        let _ = self.store.sync_data();
+        // Group commit: concurrent drops share one fdatasync.
+        let _ = self.store.sync_data_grouped();
         let seq = self.next_seq();
         self.store.record_journal_op(&self.session_id, seq, "drop", "", &[], 0);
         if let Some(j) = &self.store.journal {
@@ -359,6 +433,17 @@ impl crate::SwarmView for Session {
         // another writer commits first. The bound is generous (16+ concurrent
         // writers on one namespace race this) and backoff de-synchronizes the
         // losers so contention resolves instead of living in the retry loop.
+        //
+        // Group commit: ONE batched fdatasync covers every writer whose
+        // frames are already in the segment, then the CAS loop runs
+        // sync-free: a rebase adds no new frames, so the first sync's
+        // durability covers every retry. The per-publish shape (a plain
+        // sync inside swarm_commit plus the post-publish one) stays behind
+        // NODUSFS_GROUP_COMMIT=0 for per-change attribution in the bench.
+        let grouped = std::env::var("NODUSFS_GROUP_COMMIT").as_deref() != Ok("0");
+        if grouped {
+            self.store.sync_data_grouped()?;
+        }
         let mut backoff_us = 200u64;
         let mut rng_state = 0x9e3779b97f4a7c15u64;
         for _ in 0..128 {
@@ -369,9 +454,18 @@ impl crate::SwarmView for Session {
             };
             let manifest = crate::layer::LayerManifest::build(self.merged_entries(head_manifest.as_deref()));
             let expected = head.clone();
-            match self.store.swarm_commit(&ns, manifest.clone(), expected.as_ref()) {
+            let result = if grouped {
+                self.store.publish_cas(&ns, manifest.clone(), expected.as_ref())
+            } else {
+                self.store.swarm_commit(&ns, manifest.clone(), expected.as_ref())
+            };
+            match result {
                 Ok(id) => {
-                    self.store.sync_data()?;
+                    if !grouped {
+                        // The pre-group-commit durability shape: the second
+                        // per-publish fdatasync after the head move.
+                        self.store.sync_data()?;
+                    }
                     // Adopt the published state: the session now sits on
                     // the new head with a clean overlay.
                     self.transfer_refs_for(&manifest);
@@ -461,6 +555,32 @@ pub fn replay_session(
                 s.overlay.insert(
                     path.to_string(),
                     OverlayEntry { chunks: Vec::new(), size: 0, deleted: true },
+                );
+            }
+            "append" => {
+                // A tail-only append journals only the chunks it ADDED; the
+                // replayed entry extends whatever the prior ops (or the base
+                // layer) left there, mirroring the runtime semantics.
+                let chunks: Vec<Addr> = row
+                    .get("chunks")
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                    .unwrap_or_default();
+                let size = row.get("bytes").and_then(|v| v.as_u64()).unwrap_or(0);
+                for c in &chunks {
+                    s.store.get_chunk(c)?;
+                }
+                let (mut prior_chunks, prior_size) = match s.overlay.get(path) {
+                    Some(e) => (e.chunks.clone(), e.size),
+                    None => match s.base_entry(path) {
+                        Some(b) => (b.chunks, b.size),
+                        None => (Vec::new(), 0),
+                    },
+                };
+                prior_chunks.extend(chunks);
+                s.overlay.insert(
+                    path.to_string(),
+                    OverlayEntry { chunks: prior_chunks, size: prior_size + size, deleted: false },
                 );
             }
             "commit" => {
@@ -730,5 +850,131 @@ mod swarm_publish_tests {
         a.commit_to_swarm().unwrap();
         // The base entry's chunks were shared into the new head, not copied.
         assert_eq!(s.stats().chunks, before + 1, "only the new content is stored");
+    }
+}
+
+#[cfg(test)]
+mod tail_append_tests {
+    use super::*;
+    use crate::store::open_session_on;
+    use crate::{AgentFs, AgentView, StoreConfig};
+
+    fn store(dir: &std::path::Path) -> Arc<NodusStore> {
+        let mut cfg = StoreConfig::new(dir.join("store"));
+        cfg.use_pack = false;
+        NodusStore::open(cfg).unwrap()
+    }
+
+    #[test]
+    fn tail_append_keeps_prefix_chunks_and_stores_only_the_tail() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(dir.path());
+        let mut a = open_session_on(&s, None).unwrap();
+        let body: Vec<u8> = (0..2048u64).map(|i| (i % 251) as u8 + 1).collect();
+        a.write("ledger/main.log", &body).unwrap();
+        // Three 512-byte appends: the chunk list is the 4 write chunks plus
+        // exactly one new chunk per append.
+        for r in 0..3u64 {
+            let line: Vec<u8> = (0..512u64).map(|i| ((i + r * 7) % 251) as u8 + 1).collect();
+            crate::AgentView::append(&mut a, "ledger/main.log", &line).unwrap();
+        }
+        let id = a.commit().unwrap();
+        let m = s.manifest_for(&id).unwrap();
+        let e = m.lookup("ledger/main.log").unwrap();
+        assert_eq!(e.chunks.len(), 7, "4 write chunks + 1 chunk per append");
+        assert_eq!(e.size, 2048 + 3 * 512);
+        let mut expect = body.clone();
+        for r in 0..3u64 {
+            expect.extend((0..512u64).map(|i| ((i + r * 7) % 251) as u8 + 1));
+        }
+        assert_eq!(crate::AgentView::read(&a, "ledger/main.log").unwrap(), expect);
+        // A fresh session over the sealed layer reads the same bytes.
+        let b = open_session_on(&s, Some(id)).unwrap();
+        assert_eq!(crate::AgentView::read(&b, "ledger/main.log").unwrap(), expect);
+    }
+
+    #[test]
+    fn appends_dedup_across_identical_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(dir.path());
+        let mut a = open_session_on(&s, None).unwrap();
+        a.write("log.md", b"line one\n").unwrap();
+        let before = s.stats().chunks;
+        let line = b"same ledger row\n";
+        for _ in 0..3 {
+            crate::AgentView::append(&mut a, "log.md", line).unwrap();
+        }
+        assert_eq!(s.stats().chunks, before + 1, "identical appends dedup to one chunk");
+        let mut expect = b"line one\n".to_vec();
+        for _ in 0..3 {
+            expect.extend_from_slice(line);
+        }
+        assert_eq!(crate::AgentView::read(&a, "log.md").unwrap(), expect);
+    }
+
+    #[test]
+    fn append_on_a_fresh_or_deleted_path_creates() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(dir.path());
+        let mut a = open_session_on(&s, None).unwrap();
+        a.delete("gone.md").unwrap();
+        crate::AgentView::append(&mut a, "gone.md", b"reborn").unwrap();
+        assert_eq!(crate::AgentView::read(&a, "gone.md").unwrap(), b"reborn");
+        crate::AgentView::append(&mut a, "never-was.md", b"created by append").unwrap();
+        assert_eq!(crate::AgentView::read(&a, "never-was.md").unwrap(), b"created by append");
+        // An empty append changes nothing but still journals (op count moves).
+        let ops_before = a.stats().appends;
+        crate::AgentView::append(&mut a, "never-was.md", b"").unwrap();
+        assert_eq!(a.stats().appends, ops_before + 1);
+        assert_eq!(crate::AgentView::read(&a, "never-was.md").unwrap(), b"created by append");
+    }
+
+    #[test]
+    fn append_to_a_base_layer_file_keeps_base_chunks() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(dir.path());
+        let tree = dir.path().join("tree");
+        std::fs::create_dir_all(&tree).unwrap();
+        std::fs::write(tree.join("transcript.md"), b"base transcript body").unwrap();
+        let layer = s.seal_snapshot(&tree).unwrap();
+        let base_chunks = s.manifest_for(&layer).unwrap().lookup("transcript.md").unwrap().chunks.clone();
+        let mut a = open_session_on(&s, Some(layer)).unwrap();
+        crate::AgentView::append(&mut a, "transcript.md", b" plus an appended row").unwrap();
+        let id = a.commit().unwrap();
+        let m = s.manifest_for(&id).unwrap();
+        let e = m.lookup("transcript.md").unwrap();
+        assert!(
+            e.chunks.starts_with(&base_chunks),
+            "the base entry's chunks stay intact; the tail chunks extend the list"
+        );
+        assert_eq!(
+            crate::AgentView::read(&a, "transcript.md").unwrap(),
+            b"base transcript body plus an appended row"
+        );
+    }
+
+    #[test]
+    fn replay_rebuilds_an_appended_overlay() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(dir.path());
+        let sid;
+        let mut expect = b"head of the ledger\n".to_vec();
+        {
+            let mut a = open_session_on(&s, None).unwrap();
+            sid = a.session_id().to_string();
+            a.write("ledger.md", b"head of the ledger\n").unwrap();
+            for r in 0..4u64 {
+                let line = format!("row {r}\n").into_bytes();
+                expect.extend_from_slice(&line);
+                crate::AgentView::append(&mut a, "ledger.md", &line).unwrap();
+            }
+        }
+        let r = replay_session(&s, &None, &sid).unwrap();
+        assert_eq!(crate::AgentView::read(&r, "ledger.md").unwrap(), expect);
+        // 1 chunk from the write + 1 per appended row: the replayed entry
+        // extends, it does not re-chunk.
+        let st = crate::AgentView::stat(&r, "ledger.md").unwrap();
+        assert_eq!(st.chunk_count, 5);
+        assert_eq!(st.size, expect.len() as u64);
     }
 }

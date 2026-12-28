@@ -142,7 +142,7 @@ impl NodusFsServer {
                     Err(e) => json!({"ok": false, "error": e.to_string()}),
                 }
             }
-            "read" | "write" | "delete" | "stat" | "list" | "commit" | "stats" | "drop" => {
+            "read" | "write" | "append" | "delete" | "stat" | "list" | "commit" | "stats" | "drop" => {
                 let sid = req.get("session").and_then(|v| v.as_u64()).unwrap_or(0);
                 let mut sessions = self.sessions.lock().unwrap();
                 if op == "drop" {
@@ -161,6 +161,16 @@ impl NodusFsServer {
                             let data = req.get("data").and_then(|v| v.as_str()).unwrap_or("");
                             match unhex(data) {
                                 Some(bytes) => match s.write(path_of(req), &bytes) {
+                                    Ok(()) => json!({"ok": true}),
+                                    Err(e) => json!({"ok": false, "error": e.to_string()}),
+                                },
+                                None => json!({"ok": false, "error": "bad hex data"}),
+                            }
+                        }
+                        "append" => {
+                            let data = req.get("data").and_then(|v| v.as_str()).unwrap_or("");
+                            match unhex(data) {
+                                Some(bytes) => match s.append(path_of(req), &bytes) {
                                     Ok(()) => json!({"ok": true}),
                                     Err(e) => json!({"ok": false, "error": e.to_string()}),
                                 },
@@ -258,6 +268,11 @@ impl NodusFsClient {
 
     pub fn write(&mut self, session: u64, path: &str, data: &[u8]) -> Result<(), FsError> {
         self.call(json!({"op": "write", "session": session, "path": path, "data": hex(data)}))?;
+        Ok(())
+    }
+
+    pub fn append(&mut self, session: u64, path: &str, data: &[u8]) -> Result<(), FsError> {
+        self.call(json!({"op": "append", "session": session, "path": path, "data": hex(data)}))?;
         Ok(())
     }
 
