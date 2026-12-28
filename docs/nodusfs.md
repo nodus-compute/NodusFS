@@ -1,12 +1,12 @@
-# NodusFS — a filesystem built for agent workloads
+# NodusFS: a filesystem built for agent workloads
 
 **Status:** v0 design, interface FROZEN for the prototype. 2026-12-28, perf
 wave A of the Nodus Factory monorepo. Device of record: MacBook Pro (arm64,
 10 cores, 16 GB) for the prototype + quick benches; the Factory Mac mini is the
-full-bench lane (queue-held tonight — no mini launches from this wave).
+full-bench lane (queue-held tonight; no mini launches from this wave).
 
 Directive (Pranav, Dec 28): *"we want a CUSTOM filesystem that is SUPERIOR to all
-other file systems"* — scoped honestly here to **superior for agent workloads**,
+other file systems"*, scoped honestly here to **superior for agent workloads**,
 proven by measured head-to-head runs on the workloads that matter (§8), with
 plainly stated places where a general-purpose FS still wins (§10).
 
@@ -20,7 +20,7 @@ that on this device (perf-wave audit, Dec 28):
 - 92 Capy worktree slots on the machine; a fresh slice costs ~0.76 s of bun
   install but ~207 MB of `node_modules` and (once built) ~1.5 GB of
   `engine/target` per checkout that builds.
-- Session boot = git worktree/clone + install + build — seconds to minutes.
+- Session boot = git worktree/clone + install + build: seconds to minutes.
 - Agent context reads (system prompt, memory records, ledger tail, transcripts)
   are many small reads against files the last N sessions also touched.
 - Sessions are discarded constantly, leaving disk garbage and duplicated RAM
@@ -37,7 +37,7 @@ Goals (v0):
 1. Session boot measured in microseconds-to-milliseconds (open a COW view),
    not seconds-to-minutes (clone + install).
 2. Global content-addressed dedup across every session on a device.
-3. RAM-first tiering: hot chunks live in RAM (fill-RAM-with-cache — high
+3. RAM-first tiering: hot chunks live in RAM (fill-RAM-with-cache: high
    memory use is the healthy state), warm chunks on disk, cold prunable.
 4. Zero-copy reads for hot layers (mmap of the pack file).
 5. Tear-down by reference drop: dropping the last session reference reclaims
@@ -90,9 +90,9 @@ chunks (v0 leaves them for a `nodusfs-gc`; documented).
   (open/read-aggregate/write/delete/commit/drop) with timestamps, chunk
   addresses, byte counts, and an optional `receipt_seq` back-reference into
   the relay receipt log. Replay of (open + ops) reconstructs a session's
-  overlay — the replayable-sessions / second-brain seam.
+  overlay, the replayable-sessions / second-brain seam.
 
-## 4. Interface — FROZEN for v0 (the engine codes against this)
+## 4. Interface: FROZEN for v0 (the engine codes against this)
 
 ```rust
 /// A per-session COW view. The only surface agent-side code touches.
@@ -139,7 +139,7 @@ labels the UDS path separately.
 - **v1 object storage: packed segments.** Chunks live in append-only
   segment files (`segments/seg-<n>.seg`) as self-describing frames
   (`u32 payload_len | 32B addr | zstd payload`), written **one batch per
-  session write** (one syscall per write, not four per chunk — the v0
+  session write** (one syscall per write, not four per chunk: the v0
   per-chunk object files cost a ≥4 KiB APFS block and four syscalls each,
   the measured ~10× small-file-write loss). A crashed tail is recovered by
   scanning the frames (index self-heals); the per-segment index file is an
@@ -159,7 +159,7 @@ labels the UDS path separately.
   the relay receipt log).
 - Durability ordering: the segment store fsyncs (and persists its index)
   **before** a commit's manifest is published and the journal records the
-  commit — the journal never references unwritten data.
+  commit; the journal never references unwritten data.
 
 ## 6. Tiering policy (fill-RAM-with-cache, honestly priced)
 
@@ -173,9 +173,9 @@ labels the UDS path separately.
   `objects/` the moment it is written.
 - Accounting is mandatory: `StoreStats { ram_hits, ram_misses, ram_bytes,
   evictions, disk_read_bytes, dedup_saved_bytes }` and per-session
-  `ViewStats` — hit rate per GB is a first-class benchmark output (§8 W6).
+  `ViewStats`: hit rate per GB is a first-class benchmark output (§8 W6).
 
-## 7. macOS seam — measured, decided Dec 28
+## 7. macOS seam: measured, decided Dec 28
 
 | seam | measured state (this device, 2026-12-28) | friction | decision |
 |---|---|---|---|
@@ -183,11 +183,11 @@ labels the UDS path separately.
 | loopback NFS | `mount_nfs localhost:/tmp …` → "Connection refused" (nfsd not running); mounting also requires root even when nfsd runs | needs nfsd enable + sudo per mount | declined |
 | Docker-in-VM (overlayfs) | `docker version` → not installed | install + VM RAM cost | declined; overlayfs stays a mini-lane baseline |
 | RAM disk (`hdiutil ram://` + `diskutil eraseVolume HFS+`) | works **user-level, no sudo**: 64 MiB volume at `/Volumes/nodusram`, 3.9 GB/s sequential write | none | used as the tmpfs *baseline*, not the seam |
-| **in-process library + UDS service (`nodusfsd`) + Rust client shim** | — | none | **chosen for v0** |
+| **in-process library + UDS service (`nodusfsd`) + Rust client shim** | n/a | none | **chosen for v0** |
 
 Rationale: the engine already standardized on "one Rust sidecar, versioned
-line protocol over UDS" (the Nodus Factory monorepo's docs/architecture.md §3)
-— NodusFS joins that shape
+line protocol over UDS" (the Nodus Factory monorepo's docs/architecture.md §3);
+NodusFS joins that shape
 instead of fighting macOS mount permissions. The Linux/mini lane gets a real
 FUSE3 mount (`fusermount` is unprivileged there) as the wave-2 seam; v0 keeps
 the mount behind the same trait so nothing above it changes.
@@ -196,7 +196,7 @@ the mount behind the same trait so nothing above it changes.
 
 Harness: a plain Rust bin (`cargo run --release --bin nodusfs-bench -- --quick`,
 or `make bench`). Baselines for arbitrary mounted POSIX filesystems
-(JuiceFS, NFS, btrfs — the Linux-lane rows) are in flight on the monorepo's
+(JuiceFS, NFS, btrfs: the Linux-lane rows) are in flight on the monorepo's
 wave-B lane; they will run the same harness unmodified. The monorepo's
 standing sweep wires this harness as a quick-safe stage via a path dependency
 on this repo. Every number lands in
@@ -212,7 +212,7 @@ label and the device's ambient-load snapshot (load avg, swap) at run time.
 | W5 | dedup: 8 concurrent sessions, controlled overlap of transcript bodies | logical bytes : stored bytes; disk usage vs 8 independent trees | APFS du of 8 tree copies |
 | W6 | RAM efficiency: budget sweep {32, 128, 512 MiB} over a fixed working set | hit rate per GB, RSS delta | n/a (ours-only; reported as a curve, no dishonest baseline) |
 | W7 | teardown: drop 8 sessions | wall + RSS returned | `rm -rf` of 8 tree copies on APFS |
-| W8 | journal overhead: W4 with journal on vs off | ops/s delta, bytes/op | — |
+| W8 | journal overhead: W4 with journal on vs off | ops/s delta, bytes/op | n/a |
 
 Superiority is claimed only where measured on the same box in the same run.
 `overlayfs` rows carry the label **not-measurable-on-this-device (Linux/mini
@@ -230,7 +230,7 @@ lane)** rather than an invented number.
   session's starting tree into NodusFS so context reads and receipts-grade
   replay come from the store, not from re-reading the disk.
 - **Memory substrate** (`factory-memory`): payload blobs (`payload.rs` reads
-  `{hash}.blob` files) can be served from NodusFS chunks — the blob hash and
+  `{hash}.blob` files) can be served from NodusFS chunks: the blob hash and
   the chunk address are both content-derived, so the substrate's store maps
   onto the chunk store without a second dedup layer.
 
@@ -241,14 +241,14 @@ lane)** rather than an invented number.
   2 KiB-file writes from ~1.8-2.0k ops/s (v0) to **18.4k ops/s at zstd-3
   (1.10× APFS) and 22.2k at zstd-1 (1.32× APFS)**; appends are at exact
   APFS parity (~44.8k ops/s both). The remaining loss is to a RAM disk
-  (~31-33k ops/s) — which is neither durable nor deduped; that trade is
+  (~31-33k ops/s), which is neither durable nor deduped; that trade is
   the point. Async/background zstd was evaluated and declined: with the
   syscall cost gone, level 1 already clears parity, and a background
   compressor adds commit-latency coupling for headroom we did not need.
 - APFS wins raw large-file sequential throughput and any syscall-complete
   POSIX surface; NodusFS v0/v1 is a purpose-shaped store, not a drop-in mount.
 - The RAM tier costs real RSS; on a memory-starved box the hit rate per GB
-  can be a bad trade — that is why W6 exists, so the trade is measured, not
+  can be a bad trade; that is why W6 exists, so the trade is measured, not
   assumed.
 - **overlayfs, ZFS/btrfs clones, and other Linux-class baselines are
   REQUIREMENTS, not measurements, on this device** (no FUSE, no Docker):
@@ -260,52 +260,52 @@ lane)** rather than an invented number.
   measured across 8 sessions). CDC is a v1 candidate with its own bench.
 - Single-host scope: no cross-device dedup, no replication.
 
-## 11. Swarm — the filesystem as the crew's bus (v1, additive)
+## 11. Swarm: the filesystem as the crew's bus (v1, additive)
 
 The brief: NodusFS is designed **for agent swarms and their communication
-with each other**. v1 ships that as an additive extension — the frozen v0
+with each other**. v1 ships that as an additive extension: the frozen v0
 interface is untouched, and every swarm primitive composes with it:
 
 - **Swarm namespaces.** `swarms/<ns>/head` holds the namespace's current
   layer id. A member session opens on the head (a COW session over the
-  shared layer) — every agent reads the shared prompt/artifacts without a
+  shared layer): every agent reads the shared prompt/artifacts without a
   copy, and writes are its own overlay until published.
 - **Publish = CAS rebase.** `swarm_commit` is compare-and-swap on the head:
   a publisher builds its manifest merged over the *current* head, then
   swaps. A racing publisher rebases onto the new head and retries
-  (randomized backoff, 200 µs → 4 ms; bound 128 — generous enough that the
+  (randomized backoff, 200 µs → 4 ms; bound 128, generous enough that the
   CAS loop is liveness-safe, since each round someone commits). No locks
   held across user code; readers are never blocked.
 - **The bus.** A generation counter + condvar (`swarm_gen`/`swarm_cv`):
   every publish bumps the generation and wakes every waiter. Readers block
-  on the condvar — zero polling, zero CPU while idle. Cross-process
+  on the condvar: zero polling, zero CPU while idle. Cross-process
   readers go through the service's `swarm_wait` op on the same generation.
 - **Work claiming.** `swarm_claim(from, to)` is an atomic-rename claim:
   racing claims resolve serially (the winner's rename publishes the claim
   layer; the loser sees the head move and reports unclaimed). A claim is a
-  real commit — it is in the provenance journal like every other write.
+  real commit: it is in the provenance journal like every other write.
 - **`SwarmView` trait** (v1, additive to the frozen v0 `AgentView`):
   `try_claim`, `swarm_ns`, `swarm_wait`, `commit_to_swarm`. Agents code
   against the trait, so the prototype and the Linux FUSE build stay
   interchangeable.
 - **The journal is the communication ledger.** Every claim and publish
-  carries a journal record with the receipt seq — a swarm's work is
+  carries a journal record with the receipt seq; a swarm's work is
   auditable from the filesystem itself, with no external coordination
   store.
 
 ### The bus as khipu carrier (KHBLK01)
 
-The bus is codec-agnostic — a message is bytes and lands as
+The bus is codec-agnostic: a message is bytes and lands as
 content-addressed chunks, so a swarm's shared prompt and artifact prefixes
 dedup across members by construction. The intended dense-payload carrier is
 the **KHBLK01** block layout from the khipu comms prototype (§khipu spec,
 now integrated): 64 KiB blocks with a 64-byte self-describing header whose
-payload SHA-256 **is** the content address — a block published to a swarm
+payload SHA-256 **is** the content address; a block published to a swarm
 namespace verifies by hash on read without re-decoding, and the same
 dedup domain (identical payload bytes → identical chunk address) applies to
 messages and files alike. The khipu prototype's measured codec numbers carry
 over as the reason this integration is the default: **0.74 ms p50
-commit→verify→spine at 0 tokens**, spine sizes 336–1440 bits, canvas
+commit→verify→spine at 0 tokens**, spine sizes 336-1440 bits, canvas
 fidelity 0.582 vs words 0.337, and the words-in-prompt alternative measured
 at 1098–1755 tokens with reproduced parse corruption (2/2). The
 `dense/khipu+v1` UDS fallback kind is the degrade seam: when the FS service
@@ -316,9 +316,9 @@ layout, not a new protocol.
 
 | row | NodusFS | baseline | note | label |
 |---|---|---|---|---|
-| bus roundtrip (publish → wake → read, 16 KiB message) | **13.9 ms p50** / 16.6 ms p95 | raw UDS socket echo **49 µs** p50 | the gap is the *product*: the FS commit is durable (fsync before publish), content-addressed, rebased, and journaled — a socket echo is none of those | measured |
-| tokens per message (16 KiB payload) | **0** (the payload never enters a prompt — arithmetic) | words-in-prompt ~4,096 tokens *estimated* at 4 chars/token; the published orchestration baseline is ~2.5 s/turn | the bus moves payload without spending prompt tokens | 0-token row: arithmetic; words row: estimated; 2.5 s: published |
-| concurrent publish scaling (one namespace) | **91 → 126 msgs/s aggregate** at N=2 → 16 writers | n/a (ours-only curve) | aggregate saturates at the fsync-bound commit rate (~8 ms/commit): per-writer throughput falls as N grows while the aggregate stays flat — the store serializes head CAS by design | measured |
+| bus roundtrip (publish → wake → read, 16 KiB message) | **13.9 ms p50** / 16.6 ms p95 | raw UDS socket echo **49 µs** p50 | the gap is the *product*: the FS commit is durable (fsync before publish), content-addressed, rebased, and journaled; a socket echo is none of those | measured |
+| tokens per message (16 KiB payload) | **0** (the payload never enters a prompt: arithmetic) | words-in-prompt ~4,096 tokens *estimated* at 4 chars/token; the published orchestration baseline is ~2.5 s/turn | the bus moves payload without spending prompt tokens | 0-token row: arithmetic; words row: estimated; 2.5 s: published |
+| concurrent publish scaling (one namespace) | **91 → 126 msgs/s aggregate** at N=2 → 16 writers | n/a (ours-only curve) | aggregate saturates at the fsync-bound commit rate (~8 ms/commit): per-writer throughput falls as N grows while the aggregate stays flat: the store serializes head CAS by design | measured |
 | cross-agent dedup under the swarm (8 KiB shared prefix per writer) | **4.04×** (stored/logical per round, every N) | n/a (ours-only) | message bodies that share a prefix cost ~25% of their bytes once | measured |
 
 ### Positioning against distributed filesystems (the JuiceFS row)
@@ -329,19 +329,19 @@ products and the comparison is a required row, not a dismissal: the same
 harness runs against a locally mounted JuiceFS (SQLite/local-disk backend,
 no cloud) through the `--posix-dir` baseline flag, on the Linux lane (the
 MacBook has no FUSE; the mini's queue owns the row alongside overlayfs and
-ZFS/btrfs clones). What we expect to win on agent-local shape — session
+ZFS/btrfs clones). What we expect to win on agent-local shape: session
 boot, context reads, dedup, the bus itself (a namespace head and CAS
-publish are not a JuiceFS concept) — and what we expect to lose on
+publish are not a JuiceFS concept). And what we expect to lose on
 distributed scale: cross-host mounts, metadata service, replication. The
 row lands measured, not assumed.
 
-## 12. Wave sequencing (this document freezes steps 1–4)
+## 12. Wave sequencing (this document freezes steps 1-4)
 
 1. ✅ Design + interface freeze (this doc).
 2. ✅ Bench harness + baselines measured **before** FS code lands.
-3. ✅ Prototype `nodusfs` crate — canonical public repo `pvarshh/nodus-fs`
+3. ✅ Prototype `nodusfs` crate (canonical public repo `pvarshh/nodus-fs`)
    (Apache-2.0), own workspace at repo root.
 4. ✅ Head-to-head runs + the v1 write path (segment packing + batching +
-   the zstd tune) + swarm v1 with measured rows S1–S3 (§12).
+   the zstd tune) + swarm v1 with measured rows S1-S3 (§11).
 5. Integration PR behind the trait (follow-up; not this wave).
 6. Linux lane: FUSE3 mount + JuiceFS/overlayfs/ZFS rows on the mini.
