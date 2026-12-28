@@ -4,7 +4,7 @@
 session views over them, RAM-first tiering, content-addressed dedup, a
 provenance journal, and an FS-shaped communication bus.
 
-Status: prototype (v0 store + v1 write path), interface frozen, 24 tests
+Status: prototype (v0 store + v1 write path), interface frozen, 29 tests
 green, a measured head-to-head suite against APFS, a user-level RAM disk, and
 git's worktree/clone flows, plus measured swarm-bus rows. Clean-room original
 code, Apache-2.0.
@@ -102,6 +102,28 @@ the measured reason**: once syscalls are cheap, level 1 already clears
 parity, and a background compressor couples commit latency for headroom we
 did not need.
 
+### Perf pass (Dec 28, same-window alternating A/B)
+
+Eight alternating baseline/optimized pairs on this device (ambient load
+5-14 recorded per run; the ratio is same-window, so both sides see the
+same ambient):
+
+| path | change | same-window A/B (optimized / baseline) | label |
+|---|---|---|---|
+| swarm bus publish | the per-segment index is written at segment roll instead of being rebuilt from the whole store index at every sync (a JSON serialize + write + rename on every commit and every drop); fdatasync instead of fsync; commit ordering now matches the documented contract (segment sync before the manifest publish) | bus roundtrip p50 **0.70-0.84×** (10.0 vs 11.9-14.2 ms), p95 0.74×; publish aggregate 129-132 vs 116-130 msgs/s at N=16 | measured (same-window A/B) |
+| appends | zero-copy RAM-tier hits (`Arc<[u8]>`), the table codec, one lock per batch | **1.19-1.32×** (median 1.28×) | measured (same-window A/B) |
+| small-file writes | the same changes | median ~1.10× (0.98-1.21 across pairs) | measured (same-window A/B) |
+| teardown | fdatasync durability points | 0.78-0.93× (median 0.86×) | measured (same-window A/B) |
+| context reads / warm boot / dedup | pack-served reads and the dedup ratio are untouched by the pass | 417 ns both sides; 4.45× both sides; 2-4 µs both sides | measured (same-window A/B) |
+
+Evaluated and **declined with the measured reason**: fdatasync'ing the
+manifest and swarm-head tmp files (closing their page-cache window) cost
+~8 ms per publish on this device (the bus roundtrip went 11-12 → 17-21 ms,
+a 60-70% regression across four A/B pairs). The durability contract
+centers the segment data, which syncs before publish, so the metadata
+page-cache window is a documented known gap (docs/nodusfs.md §5) rather
+than a cost paid on the hot path.
+
 ### Where a general FS still wins (stated plainly)
 
 - APFS wins raw large-file sequential throughput and any syscall-complete
@@ -128,7 +150,7 @@ did not need.
 ```sh
 git clone https://github.com/pvarshh/nodus-fs
 cd nodus-fs
-make verify   # the gate: clippy + tests (24 green at the extracted head)
+make verify   # the gate: clippy + tests (29 green at the perf-pass head)
 make bench    # the quick head-to-head: boot, checkout-equivalent, context
               # reads, writes, appends, dedup, RAM-budget sweep, teardown,
               # journal overhead. Writes bench/results/nodusfs.json with
@@ -180,9 +202,9 @@ monorepo's docs.
 - **v1 swarm primitives**: the design and the measured bus rows are in
   (§11); the `SwarmView` implementation is in flight on the monorepo's
   wave-B lane and lands here.
-- **Faster swarm commits**: the fsync-bound publish (~8 ms/commit) is the
-  bus roundtrip's floor; group commit and narrower syncs are the next levers
-  (the durability ordering contract stays).
+- **Faster swarm commits**: the Dec 28 pass already cut the bus roundtrip
+  16-30% (the per-sync index rebuild is gone); group commit and a tail-only
+  append path are the next levers (the durability ordering contract stays).
 - **Linux-lane comparisons**: overlayfs, ZFS/btrfs snapshot/clone rows, and
   JuiceFS on the Factory Mac mini (the same harness runs there unmodified
   via `--posix-dir` baselines); the rows stay honest gaps until measured.

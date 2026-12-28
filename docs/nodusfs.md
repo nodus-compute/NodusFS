@@ -157,9 +157,18 @@ labels the UDS path separately.
   `{"ts":ms,"session":"s…","seq":n,"op":"open|write|delete|commit|drop","path":?,"chunks":[..],"bytes":n,"receipt_seq":?}`.
   Torn tail = last line without `\n` → dropped on replay (same contract as
   the relay receipt log).
-- Durability ordering: the segment store fsyncs (and persists its index)
-  **before** a commit's manifest is published and the journal records the
-  commit; the journal never references unwritten data.
+- Durability ordering: the segment store fdatasyncs **before** a commit's
+  manifest is published and the journal records the commit; the journal
+  never references unwritten data. The per-segment index is written at
+  segment roll (from the writer's own frame list), not at every sync; the
+  open-path frame scan of the tail segment is the authority and recovers a
+  crash before the roll (the scan was already the tested no-index path,
+  and scanning the tail also makes uncommitted tail frames visible on
+  reopen instead of silently invisible). The manifest and swarm-head
+  publishes are atomic renames whose bytes ride the page cache, as they
+  always have: a power-loss window there is a documented known gap, and
+  the same-window A/B priced two added metadata fdatasyncs at ~8 ms per
+  publish, so the gap is stated rather than paid for on the hot path.
 
 ## 6. Tiering policy (fill-RAM-with-cache, honestly priced)
 

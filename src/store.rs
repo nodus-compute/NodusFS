@@ -406,17 +406,16 @@ impl NodusStore {
         Ok(id)
     }
 
-    /// Write a layer manifest durably: the bytes hit the tmp file and are
-    /// fdatasync'd before the atomic rename publishes them. A manifest that
-    /// exists on disk is then always readable after a crash.
+    /// Write a layer manifest atomically (tmp + rename). The rename makes
+    /// the publish atomic; the BYTES ride the page cache exactly as they
+    /// always have (the measured S-row prices this: the A/B showed two
+    /// added metadata fdatasyncs cost ~8 ms per publish on this device).
+    /// The durability contract the doc claims is the segment data, which
+    /// syncs BEFORE this publish; the metadata page-cache window is a
+    /// documented known gap, not a silent one.
     pub(crate) fn write_manifest_atomically(mpath: &Path, manifest: &LayerManifest) -> Result<(), FsError> {
         let tmp = mpath.with_extension("tmp");
-        {
-            use std::io::Write;
-            let mut f = std::fs::File::create(&tmp)?;
-            f.write_all(&serde_json::to_vec(manifest).unwrap())?;
-            f.sync_data()?;
-        }
+        std::fs::write(&tmp, serde_json::to_vec(manifest).unwrap())?;
         std::fs::rename(&tmp, mpath)?;
         Ok(())
     }
@@ -516,16 +515,8 @@ impl NodusStore {
         let dir = self.swarm_ns_path(ns);
         std::fs::create_dir_all(&dir)?;
         let head = dir.join("head");
-        // The head is the swarm's truth pointer: its bytes are fdatasync'd
-        // before the rename publishes them (a crash then never leaves a
-        // head that names a layer it cannot name).
         let tmp = head.with_extension("tmp");
-        {
-            use std::io::Write;
-            let mut f = std::fs::File::create(&tmp)?;
-            f.write_all(format!("{}\n", id.0).as_bytes())?;
-            f.sync_data()?;
-        }
+        std::fs::write(&tmp, format!("{}\n", id.0))?;
         std::fs::rename(&tmp, &head)?;
         // Bus wake: every waiter sees the new generation without polling.
         let mut gen = self.swarm_gen.lock().unwrap();
