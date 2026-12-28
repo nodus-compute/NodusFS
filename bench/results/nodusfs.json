@@ -1,50 +1,50 @@
 {
   "ambient": {
     "label": "measured",
-    "load_sample": "3:18  up 17 days, 14:51, 4 users, load averages: 6.12 4.79 4.50",
-    "rss_kb_at_start": 1856,
-    "swap": "vm.swapusage: total = 3072.00M  used = 2264.38M  free = 807.62M  (encrypted)"
+    "load_sample": "5:58  up 17 days, 17:31, 4 users, load averages: 5.10 4.35 4.80",
+    "rss_kb_at_start": 1840,
+    "swap": "vm.swapusage: total = 2048.00M  used = 1247.19M  free = 800.81M  (encrypted)"
   },
   "baselines": {
     "apfs": {
       "fixture_logical_bytes": 432128,
       "label": "measured",
-      "w1_boot_cp_clone_p50_us": 22750,
-      "w1_boot_cp_clone_p95_us": 39876,
-      "w1_boot_cp_copy_p50_us": 38208,
-      "w1_boot_cp_copy_p95_us": 66558,
-      "w2_bigtree_cp_clone_p50_us": 100302,
-      "w2_bigtree_cp_clone_p95_us": 102583,
-      "w2_bigtree_cp_copy_p50_us": 178237,
-      "w2_bigtree_cp_copy_p95_us": 180444,
-      "w2_bigtree_tar_extract_p50_us": 277046,
-      "w2_bigtree_tar_extract_p95_us": 282016,
+      "w1_boot_cp_clone_p50_us": 20873,
+      "w1_boot_cp_clone_p95_us": 21196,
+      "w1_boot_cp_copy_p50_us": 34103,
+      "w1_boot_cp_copy_p95_us": 34770,
+      "w2_bigtree_cp_clone_p50_us": 97270,
+      "w2_bigtree_cp_clone_p95_us": 97369,
+      "w2_bigtree_cp_copy_p50_us": 159965,
+      "w2_bigtree_cp_copy_p95_us": 160575,
+      "w2_bigtree_tar_extract_p50_us": 226419,
+      "w2_bigtree_tar_extract_p95_us": 242606,
       "w3_context_read_p50_us": 8,
       "w3_context_read_p95_us": 10,
-      "w4_append_ops_per_s": 56688.69806780257,
-      "w4_write_ops_per_s": 22455.581876616347
+      "w4_append_ops_per_s": 61642.13602453037,
+      "w4_write_ops_per_s": 24702.15347568995
     },
     "git": {
       "label": "measured",
-      "w1_boot_worktree_add_p50_us": 43563,
-      "w1_boot_worktree_add_p95_us": 46221
+      "w1_boot_worktree_add_p50_us": 35367,
+      "w1_boot_worktree_add_p95_us": 36110
     },
     "git_w2": {
       "label": "measured",
-      "w2_clone_shared_p50_us": 164284,
-      "w2_clone_shared_p95_us": 187620
+      "w2_clone_shared_p50_us": 138037,
+      "w2_clone_shared_p95_us": 143401
     },
     "ramdisk": {
       "label": "measured",
       "mount": "/Volumes/nodusbench",
-      "w3_context_read_p50_us": 6,
-      "w3_context_read_p95_us": 7,
-      "w4_append_ops_per_s": 76471.96293128657,
-      "w4_write_ops_per_s": 32455.349066691262
+      "w3_context_read_p50_us": 5,
+      "w3_context_read_p95_us": 6,
+      "w4_append_ops_per_s": 77985.91699116607,
+      "w4_write_ops_per_s": 33547.58948660144
     }
   },
   "meta": {
-    "host": "Pranavs-MacBook-Pro.local",
+    "host": "Mac.attlocal.net",
     "label": "measured",
     "notes": [
       "cold-page cache control on macOS requires root; warm steady-state is the measured regime and is labeled as such",
@@ -55,8 +55,8 @@
       "nodusfs"
     ],
     "quick": true,
-    "ts": "epoch+1798449505658ms",
-    "wall_seconds": 19.348372333
+    "ts": "epoch+1798459084419ms",
+    "wall_seconds": 16.471909958
   },
   "nodusfs": {
     "store": {
@@ -76,10 +76,10 @@
     },
     "swarm": {
       "label": "measured",
-      "s1_bus_roundtrip_p50_us": 13945,
-      "s1_bus_roundtrip_p95_us": 16551,
-      "s1_uds_pingpong_p50_us": 49,
-      "s1_uds_pingpong_p95_us": 98,
+      "s1_bus_roundtrip_p50_us": 10913,
+      "s1_bus_roundtrip_p95_us": 12338,
+      "s1_uds_pingpong_p50_us": 19,
+      "s1_uds_pingpong_p95_us": 27,
       "s2_labels": "tokens row: 0 is arithmetic (the payload never enters a prompt); the words-in-prompt row is estimated at 4 chars/token; the LLM-path latency baseline is the published ~2.5 s/turn orchestration median, not measured here",
       "s2_tokens_per_message_fs_bus": 0,
       "s2_tokens_per_message_words_in_prompt_est": 4096.0
@@ -90,49 +90,49 @@
       "sweep": {
         "16": {
           "messages_total": 400,
-          "msgs_per_s": 125.54578578303044,
+          "msgs_per_s": 144.62304184920805,
           "round_logical_bytes": 6553600,
           "round_stored_bytes": 1623117,
-          "wall_s": 3.186088625,
+          "wall_s": 2.7658110000000002,
           "writers": 16
         },
         "2": {
           "messages_total": 50,
-          "msgs_per_s": 90.84754863234166,
+          "msgs_per_s": 113.11939924078874,
           "round_logical_bytes": 819200,
           "round_stored_bytes": 202842,
-          "wall_s": 0.550372583,
+          "wall_s": 0.442010834,
           "writers": 2
         },
         "4": {
           "messages_total": 100,
-          "msgs_per_s": 122.58315195511344,
+          "msgs_per_s": 146.86765260145756,
           "round_logical_bytes": 1638400,
           "round_stored_bytes": 406157,
-          "wall_s": 0.815772791,
+          "wall_s": 0.680885125,
           "writers": 4
         },
         "8": {
           "messages_total": 200,
-          "msgs_per_s": 122.68143587579364,
+          "msgs_per_s": 146.69833835870375,
           "round_logical_bytes": 3276800,
           "round_stored_bytes": 811683,
-          "wall_s": 1.6302385,
+          "wall_s": 1.363341959,
           "writers": 8
         }
       }
     },
     "w1": {
       "label": "measured",
-      "open_session_cold_us": 5669,
+      "open_session_cold_us": 5119,
       "open_session_warm_p50_us": 2,
-      "open_session_warm_p95_us": 9,
+      "open_session_warm_p95_us": 5,
       "seal_once_us_note": "seal is the once-per-tree cost, not per-session"
     },
     "w2": {
       "label": "measured",
-      "materialize_p50_us": 55375,
-      "materialize_p95_us": 67196
+      "materialize_p50_us": 57998,
+      "materialize_p95_us": 62715
     },
     "w3": {
       "label": "measured",
@@ -141,11 +141,11 @@
       "read_p95_ns": 750
     },
     "w4": {
-      "append_ops_per_s": 43921.968231240375,
+      "append_ops_per_s": 53088.31589076899,
       "bytes_written": 9216000,
       "label": "measured",
-      "write_ops_per_s": 18957.046971316016,
-      "write_ops_per_s_compression_level1": 22729.036810470632
+      "write_ops_per_s": 22840.22334175353,
+      "write_ops_per_s_compression_level1": 27377.575422208756
     },
     "w5": {
       "apfs_independent_trees_disk_bytes": 6881280,
@@ -171,7 +171,7 @@
           "hot_set_hit_rate": 0.75,
           "misses": 24000,
           "ram_bytes": 1048320,
-          "rss_kb": 48672,
+          "rss_kb": 49744,
           "store_chunks": 8000,
           "store_logical_bytes": 6144000
         },
@@ -185,7 +185,7 @@
           "hot_set_hit_rate": 0.0,
           "misses": 24000,
           "ram_bytes": 261888,
-          "rss_kb": 48016,
+          "rss_kb": 49024,
           "store_chunks": 8000,
           "store_logical_bytes": 6144000
         },
@@ -199,7 +199,7 @@
           "hot_set_hit_rate": 0.75,
           "misses": 24000,
           "ram_bytes": 4194048,
-          "rss_kb": 51952,
+          "rss_kb": 52864,
           "store_chunks": 8000,
           "store_logical_bytes": 6144000
         }
@@ -207,17 +207,17 @@
     },
     "w7": {
       "label": "measured",
-      "per_session_us": 9761,
-      "rss_after_kb": 51968,
-      "rss_before_kb": 51952,
-      "teardown_wall_us_total": 78095
+      "per_session_us": 9128,
+      "rss_after_kb": 52880,
+      "rss_before_kb": 52864,
+      "teardown_wall_us_total": 73031
     },
     "w8": {
       "journal_bytes_total": 770048,
-      "journal_overhead_pct": 7.343832599045874,
+      "journal_overhead_pct": 0.2980192152843175,
       "label": "measured",
-      "write_ops_per_s_no_journal": 16653.27493562718,
-      "write_ops_per_s_with_journal": 15430.286302095858
+      "write_ops_per_s_no_journal": 25803.028633066107,
+      "write_ops_per_s_with_journal": 25726.130649614257
     }
   }
 }
