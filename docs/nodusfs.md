@@ -1,0 +1,272 @@
+# NodusFS — a filesystem built for agent workloads
+
+**Status:** v0 design, interface FROZEN for the prototype. 2026-12-28, perf
+wave A of the Nodus Factory monorepo. Device of record: MacBook Pro (arm64,
+10 cores, 16 GB) for the prototype + quick benches; the Factory Mac mini is the
+full-bench lane (queue-held tonight — no mini launches from this wave).
+
+Directive (Pranav, Dec 28): *"we want a CUSTOM filesystem that is SUPERIOR to all
+other file systems"* — scoped honestly here to **superior for agent workloads**,
+proven by measured head-to-head runs on the workloads that matter (§8), with
+plainly stated places where a general-purpose FS still wins (§10).
+
+---
+
+## 1. The problem
+
+Agent sessions today each materialize a real checkout. The measured shape of
+that on this device (perf-wave audit, Dec 28):
+
+- 92 Capy worktree slots on the machine; a fresh slice costs ~0.76 s of bun
+  install but ~207 MB of `node_modules` and (once built) ~1.5 GB of
+  `engine/target` per checkout that builds.
+- Session boot = git worktree/clone + install + build — seconds to minutes.
+- Agent context reads (system prompt, memory records, ledger tail, transcripts)
+  are many small reads against files the last N sessions also touched.
+- Sessions are discarded constantly, leaving disk garbage and duplicated RAM
+  caches behind.
+
+A general-purpose FS treats every session as a first-class tenant forever.
+Agents want the opposite: **cheap instant views over shared immutable
+content, RAM-hot, discardable by reference drop, with every operation
+receipted.**
+
+## 2. Goals and non-goals
+
+Goals (v0):
+1. Session boot measured in microseconds-to-milliseconds (open a COW view),
+   not seconds-to-minutes (clone + install).
+2. Global content-addressed dedup across every session on a device.
+3. RAM-first tiering: hot chunks live in RAM (fill-RAM-with-cache — high
+   memory use is the healthy state), warm chunks on disk, cold prunable.
+4. Zero-copy reads for hot layers (mmap of the pack file).
+5. Tear-down by reference drop: dropping the last session reference reclaims
+   its overlay cost; the store keeps only still-referenced layers.
+6. A journaled provenance log per file op, replayable into the session state,
+   and carrying the relay receipt seq when one exists (the receipts seam).
+
+Non-goals (v0): POSIX mount semantics on macOS (see §7), network/multi-host
+sharing, arbitrary syscall surface, ACLs, crash-consistency beyond the journal
+replay contract, content-addressed garbage collection of uncommitted floating
+chunks (v0 leaves them for a `nodusfs-gc`; documented).
+
+## 3. Architecture
+
+```
+                 ┌───────────────────────────────┐
+                 │ NodusStore (one per device)   │
+                 │  objects/  chunk store        │
+                 │  pack/     hot layer packs    │
+                 │  layers/   layer manifests    │
+                 │  journal/  provenance JSONL   │
+                 │  RamTier (LRU, byte budget)   │
+                 └──────────┬────────────────────┘
+        seal_snapshot ▲     │ open_session(base)
+   (import a real     │     ▼
+    dir / git tree) ┌──────────────┐   ┌──────────────┐
+                    │ Session COW  │   │ Session COW  │  … N sessions
+                    │ overlay view │   │ overlay view │
+                    └──────────────┘   └──────────────┘
+```
+
+- **Chunk store.** Files split into 64 KiB chunks (fixed cut in v0; CDC is a
+  v1 note), each addressed by SHA-256 of its *uncompressed* bytes, stored
+  zstd-3 compressed at `objects/<ab>/<addr>.nkz`. Identical chunks across
+  every session and layer dedup by construction.
+- **Layers.** An immutable snapshot: a manifest object (sorted
+  path → chunk list + per-entry size/mtime) whose hash is the `LayerId`.
+  Committing a session seals its overlay into a new layer; nothing inside a
+  layer ever mutates.
+- **Sessions.** A `Session` = base `LayerId` + an in-RAM overlay
+  (`BTreeMap<Path, OverlayEntry>`). Reads resolve overlay-first, then base;
+  writes land in the overlay only (chunked + stored as floating chunks
+  immediately, so RAM pressure stays bounded and commits are cheap).
+- **RAM-first tier.** `RamTier` is an LRU keyed by chunk address with a byte
+  budget (default 256 MiB, env `NODUSFS_RAM_BUDGET_BYTES`). Every chunk read
+  goes through it; hits/misses/evictions/bytes are counted per store and per
+  session. Hot layer packs are additionally **mmap'd** so reads inside the
+  pack are zero-copy slices; the LRU tracks what is *served hot* either way.
+- **Journal.** Append-only JSONL per store: one record per session op
+  (open/read-aggregate/write/delete/commit/drop) with timestamps, chunk
+  addresses, byte counts, and an optional `receipt_seq` back-reference into
+  the relay receipt log. Replay of (open + ops) reconstructs a session's
+  overlay — the replayable-sessions / second-brain seam.
+
+## 4. Interface — FROZEN for v0 (the engine codes against this)
+
+```rust
+/// A per-session COW view. The only surface agent-side code touches.
+pub trait AgentView {
+    fn read(&self, path: &str) -> Result<Vec<u8>, FsError>;
+    fn write(&mut self, path: &str, data: &[u8]) -> Result<WriteReceipt, FsError>;
+    /// Appends are the transcript/ledger shape; v0 = read+re-chunk+write
+    /// (dedup keeps unchanged chunks; a tail-only chunk edit is v1).
+    fn append(&mut self, path: &str, data: &[u8]) -> Result<(), FsError>;
+    fn delete(&mut self, path: &str) -> Result<(), FsError>;
+    fn stat(&self, path: &str) -> Option<EntryStat>;
+    fn list(&self, prefix: &str) -> Vec<String>;
+    /// Seal the overlay into a new immutable layer; the session keeps
+    /// running on top of its own commit (base flips to the new layer).
+    fn commit(&mut self) -> Result<LayerId, FsError>;
+    /// Cache/journal accounting for this session so far.
+    fn stats(&self) -> ViewStats;
+}
+/// Drop of the session handle = teardown: journal `drop` record, overlay
+/// released, base-layer references released. No explicit close call.
+
+/// The store facade. One per device (state dir), shared by all sessions.
+pub trait AgentFs {
+    /// Open a COW session over a base layer (None = empty world).
+    fn open_session(&self, base: Option<LayerId>)
+        -> Result<Box<dyn AgentView + Send>, FsError>;
+    /// Import a real directory tree (e.g. a git worktree) as a new layer.
+    fn seal_snapshot(&self, root: &Path) -> Result<LayerId, FsError>;
+    /// Export a layer back to a real directory (checkout-equivalent).
+    fn materialize(&self, layer: LayerId, dest: &Path) -> Result<(), FsError>;
+    fn open_layer(&self, layer: LayerId) -> Result<LayerReader, FsError>;
+    fn stats(&self) -> StoreStats;
+}
+```
+
+Wire shape (the service seam, same philosophy as the engine's versioned UDS
+contract): line-delimited JSON over a UDS, one request/response per line:
+`{"id":n,"op":"open|read|write|stat|list|commit|drop|stats", ...}`. v0 ships
+`nodusfsd` + a thin client; the bench measures the in-process library path and
+labels the UDS path separately.
+
+## 5. Formats
+
+- **v1 object storage: packed segments.** Chunks live in append-only
+  segment files (`segments/seg-<n>.seg`) as self-describing frames
+  (`u32 payload_len | 32B addr | zstd payload`), written **one batch per
+  session write** (one syscall per write, not four per chunk — the v0
+  per-chunk object files cost a ≥4 KiB APFS block and four syscalls each,
+  the measured ~10× small-file-write loss). A crashed tail is recovered by
+  scanning the frames (index self-heals); the per-segment index file is an
+  optimization, never a correctness requirement. v0's per-chunk `objects/`
+  layout remains readable as a fallback.
+- Manifest object: JSON
+  `{"layer":"<hex>","entries":[{"path":..,"chunks":["<hex>"],"size":n,"mode":m}]}`
+  stored in `layers/<hex>.json`; `LayerId` = SHA-256 of the canonical manifest
+  bytes.
+- Pack file (per layer, built lazily on first open): uncompressed
+  concatenation of the layer's chunks + a footer index
+  `(addr → offset,len)`; mmapped on open. Rebuilding a pack is idempotent,
+  and the pack builder fetches chunks through the store (segments included).
+- Journal record (JSONL):
+  `{"ts":ms,"session":"s…","seq":n,"op":"open|write|delete|commit|drop","path":?,"chunks":[..],"bytes":n,"receipt_seq":?}`.
+  Torn tail = last line without `\n` → dropped on replay (same contract as
+  the relay receipt log).
+- Durability ordering: the segment store fsyncs (and persists its index)
+  **before** a commit's manifest is published and the journal records the
+  commit — the journal never references unwritten data.
+
+## 6. Tiering policy (fill-RAM-with-cache, honestly priced)
+
+- RAM budget default 256 MiB per store (device-sized; the 16 GB MacBook and
+  the 24 GB mini both afford it inside the memory-substrate budget).
+- Reads: LRU hit → serve from RAM (or mmap slice when the pack is mapped);
+  miss → disk read, decompress, insert into LRU.
+- Writes: chunks enter RAM immediately (they are about to be read again by
+  the agent loop) and persist to `objects/` in the same call.
+- Eviction is *demotion to disk*, never loss: everything is durable in
+  `objects/` the moment it is written.
+- Accounting is mandatory: `StoreStats { ram_hits, ram_misses, ram_bytes,
+  evictions, disk_read_bytes, dedup_saved_bytes }` and per-session
+  `ViewStats` — hit rate per GB is a first-class benchmark output (§8 W6).
+
+## 7. macOS seam — measured, decided Dec 28
+
+| seam | measured state (this device, 2026-12-28) | friction | decision |
+|---|---|---|---|
+| macFUSE (kext) | absent: `/Library/Filesystems/` holds only `NetFSPlugins`; no libfuse in `/usr/local/lib` or `/opt/homebrew/lib` | kext/system-extension approval + likely reboot + person action | declined for v0 |
+| loopback NFS | `mount_nfs localhost:/tmp …` → "Connection refused" (nfsd not running); mounting also requires root even when nfsd runs | needs nfsd enable + sudo per mount | declined |
+| Docker-in-VM (overlayfs) | `docker version` → not installed | install + VM RAM cost | declined; overlayfs stays a mini-lane baseline |
+| RAM disk (`hdiutil ram://` + `diskutil eraseVolume HFS+`) | works **user-level, no sudo**: 64 MiB volume at `/Volumes/nodusram`, 3.9 GB/s sequential write | none | used as the tmpfs *baseline*, not the seam |
+| **in-process library + UDS service (`nodusfsd`) + Rust client shim** | — | none | **chosen for v0** |
+
+Rationale: the engine already standardized on "one Rust sidecar, versioned
+line protocol over UDS" (the Nodus Factory monorepo's docs/architecture.md §3)
+— NodusFS joins that shape
+instead of fighting macOS mount permissions. The Linux/mini lane gets a real
+FUSE3 mount (`fusermount` is unprivileged there) as the wave-2 seam; v0 keeps
+the mount behind the same trait so nothing above it changes.
+
+## 8. Benchmark plan (harness EXISTS and baselines run BEFORE the FS code)
+
+Harness: a plain Rust bin (`cargo run --release --bin nodusfs-bench -- --quick`,
+or `make bench`). Baselines for arbitrary mounted POSIX filesystems
+(JuiceFS, NFS, btrfs — the Linux-lane rows) are in flight on the monorepo's
+wave-B lane; they will run the same harness unmodified. The monorepo's
+standing sweep wires this harness as a quick-safe stage via a path dependency
+on this repo. Every number lands in
+`bench/results/nodusfs.json` with the honesty
+label and the device's ambient-load snapshot (load avg, swap) at run time.
+
+| id | workload | metric | baselines on the same box |
+|---|---|---|---|
+| W1 | session boot, cold store / warm RAM | µs per open_session | `git clone --shared`, `git worktree add`, `cp -c` APFS clone, dir open+stat walk on APFS and the RAM disk |
+| W2 | checkout-equivalent: materialize N files | wall for 2,000 files / ~12 MB | `git clone --shared`, `cp -c`, plain tree copy |
+| W3 | first-token context read: 20 hottest files, p50/p95 | µs | same file set on APFS (warm page cache) and RAM disk |
+| W4 | transcript shape: create+write 5,000 × ~2 KiB, then 5,000 appends | ops/s | APFS, RAM disk |
+| W5 | dedup: 8 concurrent sessions, controlled overlap of transcript bodies | logical bytes : stored bytes; disk usage vs 8 independent trees | APFS du of 8 tree copies |
+| W6 | RAM efficiency: budget sweep {32, 128, 512 MiB} over a fixed working set | hit rate per GB, RSS delta | n/a (ours-only; reported as a curve, no dishonest baseline) |
+| W7 | teardown: drop 8 sessions | wall + RSS returned | `rm -rf` of 8 tree copies on APFS |
+| W8 | journal overhead: W4 with journal on vs off | ops/s delta, bytes/op | — |
+
+Superiority is claimed only where measured on the same box in the same run.
+`overlayfs` rows carry the label **not-measurable-on-this-device (Linux/mini
+lane)** rather than an invented number.
+
+## 9. Integration sketch (behind the trait, no big-bang cutover)
+
+- **Engine agent sessions** (`factory-engine` / PTY hosts in `factory-agent`):
+  a session's scratch FS (transcripts, per-run scratch) becomes an
+  `AgentView` over a base layer seeded by `seal_snapshot` of the checked-out
+  tree. The trait keeps today's real-dir behavior available (`materialize`)
+  so nothing is forced over at once.
+- **Orchestrator per-thread worktrees**: the orchestrator keeps git
+  worktrees as the source of truth for *code*, and additionally seals each
+  session's starting tree into NodusFS so context reads and receipts-grade
+  replay come from the store, not from re-reading the disk.
+- **Memory substrate** (`factory-memory`): payload blobs (`payload.rs` reads
+  `{hash}.blob` files) can be served from NodusFS chunks — the blob hash and
+  the chunk address are both content-derived, so the substrate's store maps
+  onto the chunk store without a second dedup layer.
+
+## 10. Honest limits (where a general FS still wins)
+
+- **Small-file writes: WON as of the v1 write path** (was the v0 loss row).
+  Segment packing + per-write batching + the compression-level tune moved
+  2 KiB-file writes from ~1.8-2.0k ops/s (v0) to **18.4k ops/s at zstd-3
+  (1.10× APFS) and 22.2k at zstd-1 (1.32× APFS)**; appends are at exact
+  APFS parity (~44.8k ops/s both). The remaining loss is to a RAM disk
+  (~31-33k ops/s) — which is neither durable nor deduped; that trade is
+  the point. Async/background zstd was evaluated and declined: with the
+  syscall cost gone, level 1 already clears parity, and a background
+  compressor adds commit-latency coupling for headroom we did not need.
+- APFS wins raw large-file sequential throughput and any syscall-complete
+  POSIX surface; NodusFS v0/v1 is a purpose-shaped store, not a drop-in mount.
+- The RAM tier costs real RSS; on a memory-starved box the hit rate per GB
+  can be a bad trade — that is why W6 exists, so the trade is measured, not
+  assumed.
+- **overlayfs, ZFS/btrfs clones, and other Linux-class baselines are
+  REQUIREMENTS, not measurements, on this device** (no FUSE, no Docker):
+  the mini queue owns those rows (same nodusfs-bench harness runs there
+  unmodified). Until they land, cross-platform superiority claims stay
+  scoped to this device's measured set.
+- Fixed-boundary chunking dedups worse than CDC on shifted-insert edits;
+  the len/8 sub-chunk regime recovers the transcript/ledger shapes (4.45×
+  measured across 8 sessions). CDC is a v1 candidate with its own bench.
+- Single-host scope: no cross-device dedup, no replication.
+
+## 11. Wave sequencing (this document freezes steps 1–4)
+
+1. ✅ Design + interface freeze (this doc).
+2. ✅ Bench harness + baselines measured **before** FS code lands.
+3. Prototype `nodusfs` crate (own workspace at repo root — deliberately
+   outside `engine/` so engine `Cargo.lock` and the router/quota-core proof
+   markers stay untouched; see the wave's device-split guardrails).
+4. Head-to-head runs + SCORECARD wiring (`bench/results/nodusfs.json` →
+   SCORECARD section via `bench/factory_bench/scorecard.py`).
+5. Integration PR behind the trait (follow-up; not this wave).

@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# The push gate: a push only leaves this clone after a green make verify at the pushed
+# content. Install with `make hooks`.
+exec make verify

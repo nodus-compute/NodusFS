@@ -1,0 +1,27 @@
+[package]
+name = "nodusfs"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "NodusFS: a content-addressed, RAM-first, COW-per-session filesystem for agent workloads (prototype, design docs/nodusfs.md)"
+repository = "https://github.com/pvarshh/nodus-fs"
+readme = "README.md"
+keywords = ["filesystem", "agents", "cow", "content-addressed", "storage"]
+
+[dependencies]
+sha2 = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zstd = "0.13"
+memmap2 = "0.9"
+
+[dev-dependencies]
+tempfile = "3"
+
+[[bin]]
+name = "nodusfs-bench"
+path = "src/bin/nodusfs-bench.rs"
+
+[[bin]]
+name = "nodusfsd"
+path = "src/bin/nodusfsd.rs"

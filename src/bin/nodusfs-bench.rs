@@ -1,0 +1,854 @@
+// Copyright (c) 2026 Pranav Varshney and Nodus Factory contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The NodusFS benchmark harness (docs/nodusfs.md §8): agent-real workloads
+//! run against NodusFS and against general-purpose baselines on the same
+//! box, in the same process, in the same run — APFS, a user-level RAM disk,
+//! and git's worktree/clone flows. Every output row lands in the results
+//! JSON with its honesty label and the device's ambient load at run time.
+//!
+//! Run order is deliberate and recorded: baselines run FIRST, then the FS
+//! phases, so a comparison can never lean on FS-warmed page cache.
+//!
+//!   cargo run --release -p nodusfs --bin nodusfs-bench -- --quick --out bench/results/nodusfs.json
+
+use nodusfs::chunk;
+use nodusfs::store::open_session_on;
+use nodusfs::{AgentFs, AgentView, NodusStore, StoreConfig};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::time::Instant;
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let quick = args.iter().any(|a| a == "--quick");
+    let out_path = args
+        .iter()
+        .position(|a| a == "--out")
+        .and_then(|i| args.get(i + 1))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("bench/results/nodusfs.json"));
+
+    let scale = Scale::quick(quick);
+    let started = Instant::now();
+    eprintln!("nodusfs-bench: quick={quick} scale={scale:?}");
+
+    let mut report = json!({
+        "meta": {
+            "host": hostname(),
+            "ts": iso_now(),
+            "label": "measured",
+            "quick": quick,
+            "order": ["baselines", "nodusfs"],
+            "notes": [
+                "cold-page cache control on macOS requires root; warm steady-state is the measured regime and is labeled as such",
+                "overlayfs is not measurable on this device (no Docker, no FUSE) — Linux/mini lane row carries the honest gap",
+            ],
+        },
+        "ambient": ambient(),
+    });
+
+    // The shared fixture tree: agent-context shape (§8).
+    let work = std::env::temp_dir().join(format!(
+        "nodusfs-bench-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+    ));
+    std::fs::create_dir_all(&work).unwrap();
+    let tree = work.join("tree");
+    build_fixture_tree(&tree, &scale);
+    let big = work.join("big-tree");
+    build_big_tree(&big, scale.w2_files);
+
+    // ---- baselines first -------------------------------------------------
+    report["baselines"] = json!({});
+    run_apfs_baselines(&mut report, &work, &tree, &big, &scale);
+    run_ramdisk_baselines(&mut report, &work, &tree, &scale);
+    run_git_baselines(&mut report, &work, &tree, &big, &scale);
+
+    // ---- nodusfs ----------------------------------------------------------
+    report["nodusfs"] = json!({});
+    run_nodusfs_phases(&mut report, &work, &tree, &big, &scale);
+
+    report["meta"]["wall_seconds"] = json!(started.elapsed().as_secs_f64());
+
+    // Persist the claims into the automation's trend store when the sweep
+    // points us at it (NODUSFS_TREND_STORE) — the nightly detector then
+    // watches the FS metrics like any other (regression = a detection event).
+    if let Ok(trend_path) = std::env::var("NODUSFS_TREND_STORE") {
+        if !trend_path.is_empty() {
+            append_trend_rows(&trend_path, &report);
+        }
+    }
+    if let Some(parent) = out_path.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    std::fs::write(&out_path, serde_json::to_string_pretty(&report).unwrap()).unwrap();
+    eprintln!("nodusfs-bench: wrote {}", out_path.display());
+    print_summary(&report);
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+fn append_trend_rows(trend_path: &str, report: &Value) {
+    let n = &report["nodusfs"];
+    let rows: Vec<(String, f64, &str)> = vec![
+        ("nodusfs.w1_session_boot_warm_p50_us".into(), n["w1"]["open_session_warm_p50_us"].as_f64().unwrap_or(0.0), "us"),
+        ("nodusfs.w2_materialize_p50_us".into(), n["w2"]["materialize_p50_us"].as_f64().unwrap_or(0.0), "us"),
+        ("nodusfs.w3_context_read_p50_ns".into(), n["w3"]["read_p50_ns"].as_f64().unwrap_or(0.0), "ns"),
+        ("nodusfs.w4_write_ops_per_s".into(), n["w4"]["write_ops_per_s"].as_f64().unwrap_or(0.0), "ops/s"),
+        ("nodusfs.w4_write_ops_per_s_level1".into(), n["w4"]["write_ops_per_s_compression_level1"].as_f64().unwrap_or(0.0), "ops/s"),
+        ("nodusfs.w5_dedup_ratio".into(), n["w5"]["dedup_ratio_by_bytes"].as_f64().unwrap_or(0.0), "ratio"),
+        ("nodusfs.w7_teardown_us".into(), n["w7"]["per_session_us"].as_f64().unwrap_or(0.0), "us"),
+    ];
+    if let Some(parent) = std::path::Path::new(trend_path).parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(trend_path) {
+        use std::io::Write;
+        for (metric, value, unit) in rows {
+            let row = json!({
+                "ts": iso_now(), "run_id": format!("nodusfs-{}", std::process::id()),
+                "head_sha": "bench", "family": "nodusfs", "metric": metric,
+                "value": value, "unit": unit, "honesty": "measured",
+                "source": "bench/results/nodusfs.json", "absent_reason": null,
+            });
+            let _ = writeln!(f, "{row}");
+        }
+    }
+}
+
+fn print_summary(report: &Value) {
+    println!("== NodusFS bench summary (labels: measured) ==");
+    if let Some(a) = report["ambient"].as_object() {
+        println!("ambient: swap={} ", a.get("swap").and_then(|v| v.as_str()).unwrap_or("?"));
+    }
+    for family in ["baselines", "nodusfs"] {
+        println!("-- {family}");
+        if let Some(obj) = report[family].as_object() {
+            for (backend, phases) in obj {
+                println!("  {backend}:");
+                if let Some(p) = phases.as_object() {
+                    for (k, v) in p {
+                        println!("    {k} = {v}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Scale {
+    w4_files: usize,
+    w2_files: usize,
+    w5_sessions: usize,
+    w3_iters: usize,
+}
+
+impl Scale {
+    fn quick(quick: bool) -> Scale {
+        if quick {
+            Scale { w4_files: 2_000, w2_files: 1_000, w5_sessions: 8, w3_iters: 200 }
+        } else {
+            Scale { w4_files: 5_000, w2_files: 2_000, w5_sessions: 8, w3_iters: 400 }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- fixtures
+
+fn fill(seed: u64, len: usize) -> Vec<u8> {
+    // xorshift64: deterministic, cheap. The seed is scrambled first — a raw
+    // `seed | 1` collapses even/odd pairs into one stream (measured the hard
+    // way: the fixture halves silently collided).
+    let mut x = seed
+        .wrapping_mul(0x9E3779B97F4A7C15)
+        .wrapping_add(0x7F4A7C159E3779B9)
+        | 1;
+    let mut out = Vec::with_capacity(len);
+    while out.len() < len {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        out.push((x % 251) as u8 + 1);
+    }
+    out
+}
+
+/// The W2 fixture: `n` files of 6 KiB (the ~12 MB checkout shape).
+fn build_big_tree(big: &Path, n: usize) {
+    std::fs::create_dir_all(big).unwrap();
+    for i in 0..n {
+        std::fs::write(big.join(format!("f{i:05}.dat")), body_text(20000 + i as u64, 6144)).unwrap();
+    }
+}
+
+fn body_text(seed: u64, len: usize) -> Vec<u8> {
+    let raw = fill(seed, len);
+    raw.iter().map(|b| if *b < 32 { b'x' } else { *b }).collect()
+}
+
+/// The agent-context fixture: 20 context files + 200 transcript files with
+/// a controlled dedup shape (20 distinct bodies, 90% shared per transcript).
+fn build_fixture_tree(tree: &Path, scale: &Scale) {
+    std::fs::create_dir_all(tree.join("transcript")).unwrap();
+    std::fs::create_dir_all(tree.join("context")).unwrap();
+    for i in 0..10usize {
+        let size = match i {
+            0 => 4096,
+            1..=10 => 2048,
+            _ => 8192,
+        };
+        std::fs::write(tree.join("context").join(format!("ctx-{i:02}.md")), body_text(1000 + i as u64, size)).unwrap();
+    }
+    for t in 0..200usize {
+        let shared = body_text(5000 + (t % 20) as u64, 2048 - 128);
+        let unique = body_text(90000 + t as u64, 128);
+        let mut v = shared;
+        v.extend_from_slice(&unique);
+        std::fs::write(tree.join("transcript").join(format!("t{t:03}.md")), v).unwrap();
+    }
+    let _ = scale;
+}
+
+// ---------------------------------------------------------------- helpers
+
+fn time_ns<F: FnMut()>(mut f: F) -> u64 {
+    let t = Instant::now();
+    f();
+    t.elapsed().as_nanos() as u64
+}
+
+fn percentile(mut v: Vec<u64>, p: f64) -> u64 {
+    v.sort_unstable();
+    if v.is_empty() {
+        return 0;
+    }
+    let idx = (((v.len() as f64) * p).ceil() as usize).saturating_sub(1).min(v.len() - 1);
+    v[idx]
+}
+
+fn rss_kb() -> u64 {
+    Command::new("ps")
+        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+fn hostname() -> String {
+    std::fs::read_to_string("/etc/hostname")
+        .ok()
+        .or_else(|| Command::new("hostname").output().ok().map(|o| String::from_utf8(o.stdout).unwrap_or_default().trim().to_string()))
+        .unwrap_or_else(|| "unknown".into())
+}
+
+fn iso_now() -> String {
+    // ISO-ish timestamp without external crates.
+    let d = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
+    format!("epoch+{}ms", d.as_millis())
+}
+
+fn ambient() -> Value {
+    let load = Command::new("uptime").output().ok().map(|o| String::from_utf8(o.stdout).unwrap_or_default()).unwrap_or_default();
+    let swap = Command::new("sysctl").arg("vm.swapusage").output().ok().map(|o| String::from_utf8(o.stdout).unwrap_or_default()).unwrap_or_default();
+    json!({
+        "load_sample": load.trim(),
+        "swap": swap.trim(),
+        "rss_kb_at_start": rss_kb(),
+        "label": "measured",
+    })
+}
+
+fn du_sk(path: &Path) -> u64 {
+    Command::new("du").args(["-sk", &path.display().to_string()]).output().ok().and_then(|o| {
+        String::from_utf8(o.stdout).ok().and_then(|s| s.split_whitespace().next().and_then(|x| x.parse().ok()))
+    }).unwrap_or(0)
+}
+
+fn sh(cmd: &str, args: &[&str], cwd: &Path) -> bool {
+    Command::new(cmd).args(args).current_dir(cwd).output().map(|o| o.status.success()).unwrap_or(false)
+}
+
+// ---------------------------------------------------------------- baselines
+
+fn run_apfs_baselines(report: &mut Value, work: &Path, tree: &Path, big: &Path, scale: &Scale) {
+    let b = &mut report["baselines"];
+
+    // W1 boot equivalent on APFS: materialize the tree (cp -c = APFS clone;
+    // cp -R = full copy). Timed per op, cleaned up between runs.
+    let mut clone_times = Vec::new();
+    let mut copy_times = Vec::new();
+    for i in 0..10 {
+        let dst = work.join(format!("apfs-clone-{i}"));
+        let t = time_ns(|| {
+            let _ = Command::new("cp").args(["-cR", &tree.display().to_string(), &dst.display().to_string()]).output();
+        });
+        clone_times.push(t);
+        let _ = std::fs::remove_dir_all(&dst);
+        let dst2 = work.join(format!("apfs-copy-{i}"));
+        let t = time_ns(|| {
+            let _ = Command::new("cp").args(["-R", &tree.display().to_string(), &dst2.display().to_string()]).output();
+        });
+        copy_times.push(t);
+        let _ = std::fs::remove_dir_all(&dst2);
+    }
+    // W3 first-token on APFS (warm page cache — labeled).
+    let mut read_times = Vec::new();
+    let ctx_files: Vec<PathBuf> = (0..10)
+        .map(|i| tree.join("context").join(format!("ctx-{i:02}.md")))
+        .collect();
+    for _ in 0..scale.w3_iters {
+        for f in &ctx_files {
+            let f = f.clone();
+            read_times.push(time_ns(|| {
+                let _ = std::fs::read(&f);
+            }));
+        }
+    }
+    // W4 small-file writes on APFS.
+    let mut write_times = Vec::new();
+    let w4dir = work.join("apfs-w4");
+    std::fs::create_dir_all(&w4dir).unwrap();
+    for i in 0..scale.w4_files {
+        let p = w4dir.join(format!("f{i:05}.md"));
+        let data = body_text(7000 + i as u64, 2048);
+        write_times.push(time_ns(|| {
+            let _ = std::fs::write(&p, &data);
+        }));
+    }
+    // Appends: open in append mode, write 512 B.
+    let mut append_times = Vec::new();
+    for i in 0..scale.w4_files {
+        let p = w4dir.join(format!("f{i:05}.md"));
+        let data = body_text(8000 + i as u64, 512);
+        append_times.push(time_ns(|| {
+            if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(&p) {
+                let _ = f.write_all(&data);
+            }
+        }));
+    }
+    // W2 materialize-equivalent on the big tree: full copy (cp -R) and
+    // APFS clone (cp -c), timed per op.
+    let mut big_copy_times = Vec::new();
+    let mut big_clone_times = Vec::new();
+    for i in 0..3 {
+        let dst = work.join(format!("apfs-big-copy-{i}"));
+        let t = time_ns(|| {
+            let _ = Command::new("cp").args(["-R", &big.display().to_string(), &dst.display().to_string()]).output();
+        });
+        big_copy_times.push(t);
+        let _ = std::fs::remove_dir_all(&dst);
+        let dst = work.join(format!("apfs-big-clone-{i}"));
+        let t = time_ns(|| {
+            let _ = Command::new("cp").args(["-cR", &big.display().to_string(), &dst.display().to_string()]).output();
+        });
+        big_clone_times.push(t);
+        let _ = std::fs::remove_dir_all(&dst);
+    }
+    // Widen: tar-extract/restore (the archive-restore sandbox-boot shape)
+    // on the big tree — tar once, then time extractions.
+    let tarball = work.join("big.tar");
+    let _ = Command::new("tar").args(["-cf", &tarball.display().to_string(), "-C", &big.display().to_string(), "."]).output();
+    let mut tar_times = Vec::new();
+    for i in 0..3 {
+        let dst = work.join(format!("tar-out-{i}"));
+        std::fs::create_dir_all(&dst).unwrap();
+        let t = time_ns(|| {
+            let _ = Command::new("tar").args(["-xf", &tarball.display().to_string(), "-C", &dst.display().to_string()]).output();
+        });
+        tar_times.push(t);
+        let _ = std::fs::remove_dir_all(&dst);
+    }
+    let logical = tree_size_bytes(tree);
+    b["apfs"] = json!({
+        "w1_boot_cp_clone_p50_us": percentile(clone_times.clone(), 0.5) / 1000,
+        "w1_boot_cp_clone_p95_us": percentile(clone_times.clone(), 0.95) / 1000,
+        "w1_boot_cp_copy_p50_us": percentile(copy_times.clone(), 0.5) / 1000,
+        "w1_boot_cp_copy_p95_us": percentile(copy_times.clone(), 0.95) / 1000,
+        "w2_bigtree_cp_copy_p50_us": percentile(big_copy_times.clone(), 0.5) / 1000,
+        "w2_bigtree_cp_copy_p95_us": percentile(big_copy_times.clone(), 0.95) / 1000,
+        "w2_bigtree_cp_clone_p50_us": percentile(big_clone_times.clone(), 0.5) / 1000,
+        "w2_bigtree_cp_clone_p95_us": percentile(big_clone_times, 0.95) / 1000,
+        "w2_bigtree_tar_extract_p50_us": percentile(tar_times.clone(), 0.5) / 1000,
+        "w2_bigtree_tar_extract_p95_us": percentile(tar_times, 0.95) / 1000,
+        "w3_context_read_p50_us": percentile(read_times.clone(), 0.5) / 1000,
+        "w3_context_read_p95_us": percentile(read_times, 0.95) / 1000,
+        "w4_write_ops_per_s": scale.w4_files as f64 / (write_times.iter().sum::<u64>() as f64 / 1e9),
+        "w4_append_ops_per_s": scale.w4_files as f64 / (append_times.iter().sum::<u64>() as f64 / 1e9),
+        "fixture_logical_bytes": logical,
+        "label": "measured",
+    });
+}
+
+fn run_ramdisk_baselines(report: &mut Value, work: &Path, tree: &Path, scale: &Scale) {
+    let b = &mut report["baselines"];
+    // Attach a user-level RAM disk (hdiutil ram:// + diskutil eraseVolume).
+    let sectors = 262_144u64; // 128 MiB
+    let out = Command::new("hdiutil").args(["attach", &format!("ram://{sectors}"), "-nomount", "-nobrowse"]).output();
+    let dev = out.ok().and_then(|o| {
+        String::from_utf8(o.stdout).ok().and_then(|s| {
+            s.lines().next().and_then(|l| l.split_whitespace().next().map(String::from))
+        })
+    });
+    let Some(dev) = dev else {
+        b["ramdisk"] = json!({"label": "not-measurable", "reason": "hdiutil ram:// attach failed on this device"});
+        return;
+    };
+    if !sh("diskutil", &["eraseVolume", "HFS+", "nodusbench", &dev], work) {
+        let _ = Command::new("hdiutil").args(["detach", &dev]).output();
+        b["ramdisk"] = json!({"label": "not-measurable", "reason": "diskutil eraseVolume failed"});
+        return;
+    }
+    let mount = PathBuf::from("/Volumes/nodusbench");
+    // Copy the fixture onto the RAM disk once (setup, untimed).
+    let rtree = mount.join("tree");
+    let _ = Command::new("cp").args(["-R", &tree.display().to_string(), &rtree.display().to_string()]).output();
+    let mut read_times = Vec::new();
+    let ctx_files: Vec<PathBuf> = (0..10)
+        .map(|i| rtree.join("context").join(format!("ctx-{i:02}.md")))
+        .collect();
+    for _ in 0..scale.w3_iters {
+        for f in &ctx_files {
+            let f = f.clone();
+            read_times.push(time_ns(|| {
+                let _ = std::fs::read(&f);
+            }));
+        }
+    }
+    let mut write_times = Vec::new();
+    let w4dir = mount.join("w4");
+    std::fs::create_dir_all(&w4dir).unwrap();
+    for i in 0..scale.w4_files {
+        let p = w4dir.join(format!("f{i:05}.md"));
+        let data = body_text(7000 + i as u64, 2048);
+        write_times.push(time_ns(|| {
+            let _ = std::fs::write(&p, &data);
+        }));
+    }
+    let mut append_times = Vec::new();
+    for i in 0..scale.w4_files {
+        let p = w4dir.join(format!("f{i:05}.md"));
+        let data = body_text(8000 + i as u64, 512);
+        append_times.push(time_ns(|| {
+            if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(&p) {
+                let _ = f.write_all(&data);
+            }
+        }));
+    }
+    b["ramdisk"] = json!({
+        "w3_context_read_p50_us": percentile(read_times.clone(), 0.5) / 1000,
+        "w3_context_read_p95_us": percentile(read_times, 0.95) / 1000,
+        "w4_write_ops_per_s": scale.w4_files as f64 / (write_times.iter().sum::<u64>() as f64 / 1e9),
+        "w4_append_ops_per_s": scale.w4_files as f64 / (append_times.iter().sum::<u64>() as f64 / 1e9),
+        "label": "measured",
+        "mount": mount.display().to_string(),
+    });
+    let _ = Command::new("hdiutil").args(["detach", &dev]).output();
+}
+
+fn run_git_baselines(report: &mut Value, work: &Path, tree: &Path, big: &Path, scale: &Scale) {
+    let b = &mut report["baselines"];
+    let repo = work.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let _ = Command::new("cp").args(["-R", &tree.display().to_string(), &repo.join("fixture").display().to_string()]).output();
+    if !sh("git", &["init", "-q", "."], &repo)
+        || !sh("git", &["add", "-A"], &repo)
+        || !sh("git", &["-c", "user.email=bench@nodus", "-c", "user.name=bench", "commit", "-q", "-m", "fixture"], &repo)
+    {
+        b["git"] = json!({"label": "not-measurable", "reason": "git fixture setup failed"});
+        return;
+    }
+    let mut worktree_times = Vec::new();
+    for i in 0..scale.w5_sessions {
+        let dst = work.join(format!("wt-{i}"));
+        let t = time_ns(|| {
+            let _ = Command::new("git")
+                .args(["worktree", "add", "-q", &dst.display().to_string(), "HEAD"])
+                .current_dir(&repo)
+                .output();
+        });
+        worktree_times.push(t);
+        let _ = Command::new("git").args(["worktree", "remove", "--force", &dst.display().to_string()]).current_dir(&repo).output();
+    }
+    // W2 clone-equivalent runs on the big tree's repo, seeded from the tree.
+    let big_repo = work.join("big-repo");
+    std::fs::create_dir_all(&big_repo).unwrap();
+    for e in std::fs::read_dir(big).unwrap().flatten() {
+        let dst = big_repo.join(e.path().file_name().unwrap());
+        let _ = Command::new("cp").args(["-R", &e.path().display().to_string(), &dst.display().to_string()]).output();
+    }
+    if sh("git", &["init", "-q", "."], &big_repo)
+        && sh("git", &["add", "-A"], &big_repo)
+        && sh("git", &["-c", "user.email=bench@nodus", "-c", "user.name=bench", "commit", "-q", "-m", "fixture"], &big_repo)
+    {
+        let mut clone_times = Vec::new();
+        for i in 0..5 {
+            let dst = work.join(format!("cl-{i}"));
+            let t = time_ns(|| {
+                let _ = Command::new("git")
+                    .args(["clone", "-q", "--shared", &big_repo.display().to_string(), &dst.display().to_string()])
+                    .current_dir(work)
+                    .output();
+            });
+            clone_times.push(t);
+            let _ = std::fs::remove_dir_all(&dst);
+        }
+        b["git_w2"] = json!({
+            "w2_clone_shared_p50_us": percentile(clone_times.clone(), 0.5) / 1000,
+            "w2_clone_shared_p95_us": percentile(clone_times, 0.95) / 1000,
+            "label": "measured",
+        });
+    } else {
+        b["git_w2"] = json!({"label": "not-measurable", "reason": "big repo setup failed"});
+    }
+    b["git"] = json!({
+        "w1_boot_worktree_add_p50_us": percentile(worktree_times.clone(), 0.5) / 1000,
+        "w1_boot_worktree_add_p95_us": percentile(worktree_times.clone(), 0.95) / 1000,
+        "label": "measured",
+    });
+}
+
+fn tree_size_bytes(tree: &Path) -> u64 {
+    fn walk(p: &Path, out: &mut u64) {
+        if let Ok(rd) = std::fs::read_dir(p) {
+            for e in rd.flatten() {
+                let path = e.path();
+                if path.is_dir() {
+                    walk(&path, out);
+                } else if let Ok(m) = e.metadata() {
+                    *out += m.len();
+                }
+            }
+        }
+    }
+    let mut out = 0;
+    walk(tree, &mut out);
+    out
+}
+
+// ---------------------------------------------------------------- nodusfs
+
+fn nodus_store(work: &Path, name: &str, journal: bool, budget: u64, use_pack: bool) -> Arc<NodusStore> {
+    nodus_store_at(work, name, journal, budget, use_pack, 3)
+}
+
+fn nodus_store_at(work: &Path, name: &str, journal: bool, budget: u64, use_pack: bool, level: i32) -> Arc<NodusStore> {
+    let cfg = StoreConfig {
+        root: work.join(name),
+        ram_budget_bytes: budget,
+        journal_enabled: journal,
+        use_pack,
+        compression_level: level,
+    };
+    NodusStore::open(cfg).unwrap()
+}
+
+fn run_nodusfs_phases(report: &mut Value, work: &Path, tree: &Path, big: &Path, scale: &Scale) {
+    let b = &mut report["nodusfs"];
+
+    // Setup: seal the fixture tree once (the "one clone" cost), untimed.
+    let main = nodus_store(work, "main-store", true, 256 * 1024 * 1024, true);
+    let base = main.seal_snapshot(tree).unwrap();
+    let big_base = main.seal_snapshot(big).unwrap();
+
+    // W1 session boot: cold (first open — includes the pack build) and warm
+    // (subsequent opens over the mapped pack).
+    let cold_open_us = time_ns(|| {
+        let held_cold = open_session_on(&main, Some(base.clone())).unwrap();
+        std::mem::forget(held_cold); // the pack build is the cold cost; the drop fsync is W7's
+    }) / 1000;
+    let mut warm_opens = Vec::new();
+    let mut held: Vec<nodusfs::session::Session> = Vec::new();
+    for _ in 0..50 {
+        let t = time_ns(|| {
+            held.push(open_session_on(&main, Some(base.clone())).unwrap());
+        });
+        warm_opens.push(t);
+    }
+    drop(held); // teardown cost is W7's row, not W1's
+
+    // W2 checkout-equivalent: materialize the layer into a real dir.
+    {
+        let dest = work.join("nodusfs-materialize");
+        let mut mats = Vec::new();
+        for i in 0..3 {
+            let t = time_ns(|| {
+                main.materialize(&big_base, &dest).unwrap();
+            });
+            mats.push(t);
+            let _ = std::fs::remove_dir_all(&dest);
+            let _ = i;
+        }
+        b["w2"] = json!({
+            "materialize_p50_us": percentile(mats.clone(), 0.5) / 1000,
+            "materialize_p95_us": percentile(mats, 0.95) / 1000,
+            "label": "measured",
+        });
+    }
+
+    // W3 first-token context reads (p50/p95 over the 10 context files).
+    {
+        let view = open_session_on(&main, Some(base.clone())).unwrap();
+        let paths: Vec<String> = (0..10).map(|i| format!("context/ctx-{i:02}.md")).collect();
+        // Warm the chunks first (steady-state agent regime).
+        for p in &paths {
+            let _ = view.read(p);
+        }
+        let mut reads = Vec::new();
+        for _ in 0..scale.w3_iters {
+            for p in &paths {
+                let p = p.clone();
+                reads.push(time_ns(|| {
+                    let _ = view.read(&p);
+                }));
+            }
+        }
+        let stats = view.stats();
+        b["w3"] = json!({
+            "read_p50_ns": percentile(reads.clone(), 0.5),
+            "read_p95_ns": percentile(reads, 0.95),
+            "pack_hits": stats.pack_hits,
+            "label": "measured",
+        });
+    }
+
+    // W4 small-file writes + appends (append = read+re-chunk in v0).
+    {
+        let mut view = open_session_on(&main, None).unwrap();
+        let mut write_times = Vec::new();
+        for i in 0..scale.w4_files {
+            let p = format!("scratch/f{i:05}.md");
+            let data = body_text(7000 + i as u64, 2048);
+            write_times.push(time_ns(|| {
+                view.write(&p, &data).unwrap();
+            }));
+        }
+        let mut append_times = Vec::new();
+        for i in 0..scale.w4_files {
+            let p = format!("scratch/f{i:05}.md");
+            let data = body_text(8000 + i as u64, 512);
+            append_times.push(time_ns(|| {
+                view.append(&p, &data).unwrap();
+            }));
+        }
+        let vs = view.stats();
+        // The same writes at compression level 1 — the write-throughput /
+        // storage-ratio tradeoff the SCORECARD prices honestly.
+        let l1 = nodus_store_at(work, "w4-level1", false, 256 * 1024 * 1024, false, 1);
+        let mut l1view = open_session_on(&l1, None).unwrap();
+        let mut l1_times = Vec::new();
+        for i in 0..scale.w4_files {
+            let p = format!("scratch/f{i:05}.md");
+            let data = body_text(7000 + i as u64, 2048);
+            l1_times.push(time_ns(|| {
+                l1view.write(&p, &data).unwrap();
+            }));
+        }
+        b["w4"] = json!({
+            "write_ops_per_s": scale.w4_files as f64 / (write_times.iter().sum::<u64>() as f64 / 1e9),
+            "append_ops_per_s": scale.w4_files as f64 / (append_times.iter().sum::<u64>() as f64 / 1e9),
+            "write_ops_per_s_compression_level1": scale.w4_files as f64 / (l1_times.iter().sum::<u64>() as f64 / 1e9),
+            "bytes_written": vs.bytes_written,
+            "label": "measured",
+        });
+    }
+
+    // W5 dedup: N sessions each writing the 200-transcript shape with 90%
+    // shared bodies; logical vs stored bytes, plus an APFS du comparison.
+    // Runs on a dedicated store so the accounting isolates this phase.
+    {
+        let w5store = nodus_store(work, "w5-store", true, 256 * 1024 * 1024, false);
+        let w5_base = w5store.seal_snapshot(tree).unwrap();
+        let disk_base = w5store.stats().disk_bytes;
+        let mut logical = 0u64;
+        for s in 0..scale.w5_sessions {
+            let mut view = open_session_on(&w5store, Some(w5_base.clone())).unwrap();
+            for t in 0..200usize {
+                let shared = body_text(5000 + (t % 20) as u64, 2048 - 128);
+                let unique = body_text(90000 + t as u64 + (s as u64) * 1000, 128);
+                let mut v = shared;
+                v.extend_from_slice(&unique);
+                logical += v.len() as u64;
+                view.write(&format!("session-{s}/t{t:03}.md"), &v).unwrap();
+            }
+            let _ = view.commit();
+        }
+        let stats = w5store.stats();
+        let stored_written = stats.disk_bytes - disk_base;
+        let objects_bytes = du_sk(&w5store.cfg.root.join("segments")) * 1024;
+        let journal_bytes = du_sk(&w5store.cfg.root.join("journal")) * 1024;
+        let apfs_trees_disk = du_sk(tree) * 1024 * scale.w5_sessions as u64;
+        b["w5"] = json!({
+            "sessions": scale.w5_sessions,
+            "logical_bytes_written": logical,
+            "stored_bytes_written": stored_written,
+            "dedup_ratio_by_bytes": logical as f64 / stored_written.max(1) as f64,
+            "segments_du_bytes": objects_bytes,
+            "segments_du_note": "v1 packs chunks into 4 MiB segments, so du tracks the true stored size up to the segment tail; v0's per-object 4KiB block inflation is gone",
+            "journal_bytes": journal_bytes,
+            "apfs_independent_trees_disk_bytes": apfs_trees_disk,
+            "label": "measured",
+        });
+    }
+
+    // W6 RAM-efficiency sweep: same working set, three budgets.
+    {
+        let mut sweep = BTreeMap::new();
+        let big_tree = work.join("big-tree");
+        for budget in [256u64, 1024, 4096] {
+            let store = nodus_store(work, &format!("sweep-{budget}"), false, budget * 1024, false);
+            let layer = store.seal_snapshot(&big_tree).unwrap();
+            let view = open_session_on(&store, Some(layer.clone())).unwrap();
+            let paths: Vec<String> = (0..10).map(|i| format!("context/ctx-{i:02}.md")).collect();
+            let tpaths: Vec<String> = (0..200).map(|t| format!("transcript/t{t:03}.md")).collect();
+            let bpaths: Vec<String> =
+                (0..scale.w2_files.min(1000)).map(|f| format!("f{f:05}.dat")).collect();
+            for round in 0..3 {
+                for p in paths.iter().chain(tpaths.iter()).chain(bpaths.iter()) {
+                    let _ = view.read(p);
+                }
+                let _ = round;
+            }
+            let s = store.stats();
+            // The agent-real pattern: a hot context set (the 100 files an
+            // agent actually re-reads) looped after one warm pass.
+            let hot: Vec<String> = bpaths.iter().take(100).cloned().collect();
+            for p in &hot {
+                let _ = view.read(p);
+            }
+            let h_before = (s.ram_hits, s.ram_misses);
+            for _ in 0..3 {
+                for p in &hot {
+                    let _ = view.read(p);
+                }
+            }
+            let s_after = store.stats();
+            let hot_fetches = (s_after.ram_hits + s_after.ram_misses) - (h_before.0 + h_before.1);
+            let hot_hits = s_after.ram_hits - h_before.0;
+            let hot_rate = if hot_fetches > 0 { hot_hits as f64 / hot_fetches as f64 } else { 0.0 };
+            let mraw = std::fs::read_to_string(store.cfg.root.join("layers").join(format!("{}.json", layer.0))).unwrap();
+            let m: serde_json::Value = serde_json::from_str(&mraw).unwrap();
+            let e0 = m["entries"].as_array().and_then(|a| a.first()).map(|e| (e["chunks"].as_array().map(|c| c.len()).unwrap_or(0), e["size"].as_u64().unwrap_or(0))).unwrap_or((0, 0));
+            let e0_distinct = m["entries"].as_array().and_then(|a| a.first()).and_then(|e| e["chunks"].as_array()).map(|c| c.iter().map(|x| x.as_str().unwrap_or("").to_string()).collect::<std::collections::HashSet<_>>().len()).unwrap_or(0);
+            let fetches = s.ram_hits + s.ram_misses;
+            sweep.insert(
+                format!("{budget}kib"),
+                json!({
+                    "hit_rate": if fetches > 0 { s.ram_hits as f64 / fetches as f64 } else { 0.0 },
+                    "ram_bytes": s.ram_bytes,
+                    "hits": s.ram_hits,
+                    "misses": s.ram_misses,
+                    "hot_set_hit_rate": hot_rate,
+                    "hot_set_files": hot.len(),
+                    "store_chunks": s.chunks,
+                    "file0_chunks": e0.0,
+                    "file0_size": e0.1,
+                    "file0_distinct_chunks": e0_distinct,
+                    "store_logical_bytes": s.logical_bytes,
+                    "rss_kb": rss_kb(),
+                }),
+            );
+        }
+        b["w6"] = json!({ "sweep": sweep, "label": "measured" });
+    }
+
+    // W7 teardown: open + write + drop, 8 sessions; wall + RSS delta.
+    {
+        let before = rss_kb();
+        let t0 = Instant::now();
+        for i in 0..scale.w5_sessions {
+            let mut view = open_session_on(&main, Some(base.clone())).unwrap();
+            view.write(&format!("tear/{i}.md"), &body_text(4000 + i as u64, 4096)).unwrap();
+            drop(view);
+        }
+        let wall_us = t0.elapsed().as_micros() as u64;
+        let after = rss_kb();
+        b["w7"] = json!({
+            "teardown_wall_us_total": wall_us,
+            "per_session_us": wall_us / scale.w5_sessions as u64,
+            "rss_before_kb": before,
+            "rss_after_kb": after,
+            "label": "measured",
+        });
+    }
+
+    // W8 journal overhead: the same W4 with the journal off vs on.
+    {
+        let run_w4 = |journal: bool| -> (f64, u64) {
+            let store = nodus_store(work, &format!("journal-{}", if journal { "on" } else { "off" }), journal, 256 * 1024 * 1024, false);
+            let mut view = open_session_on(&store, None).unwrap();
+            let mut times = Vec::new();
+            for i in 0..scale.w4_files {
+                let p = format!("f{i:05}.md");
+                let data = body_text(7000 + i as u64, 2048);
+                times.push(time_ns(|| {
+                    view.write(&p, &data).unwrap();
+                }));
+            }
+            let ops_per_s = scale.w4_files as f64 / (times.iter().sum::<u64>() as f64 / 1e9);
+            let journal_bytes = du_sk(&store.cfg.root.join("journal")) * 1024;
+            (ops_per_s, journal_bytes)
+        };
+        let (off_ops, _) = run_w4(false);
+        let (on_ops, journal_bytes) = run_w4(true);
+        b["w8"] = json!({
+            "write_ops_per_s_no_journal": off_ops,
+            "write_ops_per_s_with_journal": on_ops,
+            "journal_overhead_pct": (1.0 - on_ops / off_ops.max(1.0)) * 100.0,
+            "journal_bytes_total": journal_bytes,
+            "label": "measured",
+        });
+    }
+
+    let stats = main.stats();
+    b["w1"] = json!({
+        "open_session_cold_us": cold_open_us,
+        "open_session_warm_p50_us": percentile(warm_opens.clone(), 0.5) / 1000,
+        "open_session_warm_p95_us": percentile(warm_opens, 0.95) / 1000,
+        "seal_once_us_note": "seal is the once-per-tree cost, not per-session",
+        "label": "measured",
+    });
+    b["store"] = json!({
+        "stats": stats,
+        "pack_hits_total": main.pack_hits(),
+        "label": "measured",
+    });
+    let _ = chunk::CHUNK_SIZE;
+}
+
+#[cfg(test)]
+mod bench_fixture_tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn fixture_chunks_are_distinct_across_files() {
+        let a = body_text(20000, 6144);
+        let b = body_text(20001, 6144);
+        assert_ne!(&a[0..768], &b[0..768], "streams for adjacent seeds must differ");
+        let da: HashSet<String> = chunk::chunk_bytes(&a).iter().map(|c| chunk::addr_of(c)).collect();
+        let db: HashSet<String> = chunk::chunk_bytes(&b).iter().map(|c| chunk::addr_of(c)).collect();
+        assert_eq!(da.len(), 8);
+        assert_eq!(db.len(), 8);
+        assert_eq!(da.intersection(&db).count(), 0, "no chunk may collide across files");
+    }
+
+    #[test]
+    fn fixture_matches_the_sealed_shape() {
+        let dir = tempfile::tempdir().unwrap();
+        let big = dir.path().join("big");
+        build_big_tree(&big, 10);
+        let store = nodus_store(dir.path(), "probe", false, 64 * 1024 * 1024, false);
+        let _layer = store.seal_snapshot(&big).unwrap();
+        let s = store.stats();
+        assert_eq!(s.chunks, 80, "10 files x 8 distinct chunks");
+        assert_eq!(s.logical_bytes, 10 * 6144);
+    }
+}

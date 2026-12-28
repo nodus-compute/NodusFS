@@ -1,0 +1,319 @@
+// Copyright (c) 2026 Pranav Varshney and Nodus Factory contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Segment-packed object storage (the v1 write path).
+//!
+//! v0 stored every chunk as its own file: correct, but a 512 B object costs
+//! a ≥4 KiB APFS block and four syscalls per chunk (the measured ~10×
+//! small-file-write loss against APFS). v1 packs compressed chunks into
+//! append-only segment files as self-describing frames and writes one batch
+//! per session write: one syscall per write instead of four per chunk, and
+//! block-level waste collapses to the segment tail.
+//!
+//! Frame format (little-endian): `u32 payload_len | 32B addr | payload`,
+//! where payload is the zstd frame and addr is SHA-256 of the uncompressed
+//! chunk. Frames are self-describing, so a crashed tail is recovered by
+//! scanning: the in-memory index rebuilds from the frames on open and the
+//! recovered segment's index file is rewritten (self-healing). The index
+//! file is an optimization, never a correctness requirement.
+
+use crate::{Addr, FsError};
+use std::collections::HashMap;
+use std::io::{Seek, SeekFrom, Write};
+use std::os::unix::fs::FileExt;
+use std::path::{Path, PathBuf};
+
+const SEGMENT_MAX_BYTES: u64 = 4 * 1024 * 1024;
+const HEADER_LEN: u64 = 4 + 32;
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SegLoc {
+    pub seg: u32,
+    pub offset: u64,
+    pub len: u32,
+}
+
+struct Writer {
+    id: u32,
+    file: std::fs::File,
+    offset: u64,
+}
+
+pub(crate) struct SegmentStore {
+    dir: PathBuf,
+    index: HashMap<Addr, SegLoc>,
+    files: HashMap<u32, std::fs::File>,
+    writer: Option<Writer>,
+    next_seg: u32,
+}
+
+impl SegmentStore {
+    pub fn open(dir: &Path) -> Result<SegmentStore, FsError> {
+        std::fs::create_dir_all(dir)?;
+        let mut index = HashMap::new();
+        let mut ids: Vec<u32> = Vec::new();
+        for e in std::fs::read_dir(dir)? {
+            let e = e?;
+            let name = e.file_name().to_string_lossy().into_owned();
+            if let Some(rest) = name.strip_prefix("seg-").and_then(|r| r.strip_suffix(".seg")) {
+                if let Ok(id) = rest.parse::<u32>() {
+                    ids.push(id);
+                }
+            }
+        }
+        ids.sort_unstable();
+        for id in ids {
+            let seg_path = dir.join(format!("seg-{id}.seg"));
+            let idx_path = dir.join(format!("seg-{id}.idx.json"));
+            let built = if idx_path.exists() {
+                let raw = std::fs::read_to_string(&idx_path)?;
+                let parsed: HashMap<Addr, (u64, u32)> = serde_json::from_str(&raw)
+                    .map_err(|e| FsError::Corrupt(format!("segment {id} index: {e}")))?;
+                for (addr, (offset, len)) in parsed {
+                    index.insert(addr, SegLoc { seg: id, offset, len });
+                }
+                true
+            } else {
+                // No index (crash before finalize): rebuild from the frames.
+                let (map, end) = scan_frames(&seg_path)?;
+                for (addr, (offset, len)) in map {
+                    index.insert(addr, SegLoc { seg: id, offset, len });
+                }
+                // Self-heal: truncate any torn tail beyond the last full
+                // frame and persist the rebuilt index.
+                let f = std::fs::OpenOptions::new().write(true).open(&seg_path)?;
+                f.set_len(end)?;
+                write_index(&idx_path, &index, id)?;
+                true
+            };
+            let _ = built;
+        }
+        let next_seg = index.values().map(|l| l.seg).max().map(|m| m + 1).unwrap_or(0);
+        Ok(SegmentStore { dir: dir.to_path_buf(), index, files: HashMap::new(), writer: None, next_seg })
+    }
+
+    /// True when the address is known to this store (no disk touch).
+    pub fn contains(&self, addr: &Addr) -> bool {
+        self.index.contains_key(addr)
+    }
+
+    /// Store a batch of (addr, compressed) chunks: one append per batch.
+    /// Returns how many were fresh (dedup accounting).
+    pub fn put_batch(&mut self, items: &[(Addr, Vec<u8>)]) -> Result<u64, FsError> {
+        let mut fresh = 0u64;
+        let mut buf: Vec<u8> = Vec::new();
+        let mut frames: Vec<(Addr, u64, u32)> = Vec::new();
+        for (addr, payload) in items {
+            if self.index.contains_key(addr) {
+                continue;
+            }
+            let off_in_buf = buf.len() as u64;
+            buf.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            let mut ab = [0u8; 32];
+            for (i, byte) in ab.iter_mut().enumerate() {
+                let b = u8::from_str_radix(addr.get(i * 2..i * 2 + 2).unwrap_or("00"), 16)
+                    .map_err(|_| FsError::Corrupt(format!("bad addr {addr}")))?;
+                *byte = b;
+            }
+            buf.extend_from_slice(&ab);
+            buf.extend_from_slice(payload);
+            frames.push((addr.clone(), off_in_buf, payload.len() as u32));
+            fresh += 1;
+        }
+        if frames.is_empty() {
+            return Ok(0);
+        }
+        // Roll the segment when the current one is at capacity.
+        if let Some(w) = &self.writer {
+            if w.offset >= SEGMENT_MAX_BYTES {
+                self.finalize_writer()?;
+            }
+        }
+        if self.writer.is_none() {
+            let id = self.next_seg;
+            self.next_seg += 1;
+            let path = self.dir.join(format!("seg-{id}.seg"));
+            let file = std::fs::OpenOptions::new().create(true).read(true).append(true).open(&path)?;
+            self.writer = Some(Writer { id, file, offset: 0 });
+        }
+        let w = self.writer.as_mut().unwrap();
+        let base = w.offset;
+        for (addr, off_in_buf, len) in &frames {
+            self.index.insert(addr.clone(), SegLoc {
+                seg: w.id,
+                offset: base + off_in_buf,
+                len: *len,
+            });
+        }
+        w.file.seek(SeekFrom::End(0)).ok();
+        w.file.write_all(&buf)?;
+        w.offset += buf.len() as u64;
+        Ok(fresh)
+    }
+
+    /// Read one chunk's compressed payload.
+    pub fn get(&mut self, addr: &Addr) -> Result<Option<Vec<u8>>, FsError> {
+        let loc = match self.index.get(addr) {
+            Some(l) => *l,
+            None => return Ok(None),
+        };
+        let file: &std::fs::File = if let Some(w) = &self.writer {
+            if w.id == loc.seg {
+                &w.file
+            } else {
+                self.files.entry(loc.seg).or_insert_with(|| {
+                    std::fs::OpenOptions::new()
+                        .read(true)
+                        .open(self.dir.join(format!("seg-{}.seg", loc.seg)))
+                        .unwrap()
+                })
+            }
+        } else {
+            let dir = self.dir.clone();
+            self.files.entry(loc.seg).or_insert_with(|| {
+                std::fs::OpenOptions::new()
+                    .read(true)
+                    .open(dir.join(format!("seg-{}.seg", loc.seg)))
+                    .unwrap()
+            })
+        };
+        let mut raw = vec![0u8; HEADER_LEN as usize + loc.len as usize];
+        file.read_exact_at(&mut raw, loc.offset)?;
+        let stored_len = u32::from_le_bytes(raw[0..4].try_into().unwrap()) as usize;
+        if stored_len != loc.len as usize {
+            return Err(FsError::Corrupt(format!("segment frame length mismatch at {}", loc.offset)));
+        }
+        Ok(Some(raw[HEADER_LEN as usize..].to_vec()))
+    }
+
+    /// Durability point: flush the batch buffer, fsync the segment, persist
+    /// its index. Called before a manifest is published (commit) and on
+    /// session drop.
+    pub fn sync(&mut self) -> Result<(), FsError> {
+        if let Some(w) = &mut self.writer {
+            w.file.sync_all()?;
+            let idx_path = self.dir.join(format!("seg-{}.idx.json", w.id));
+            let mut map: HashMap<Addr, (u64, u32)> = HashMap::new();
+            for (a, l) in &self.index {
+                if l.seg == w.id {
+                    map.insert(a.clone(), (l.offset, l.len));
+                }
+            }
+            let tmp = idx_path.with_extension("tmp");
+            std::fs::write(&tmp, serde_json::to_vec(&map).unwrap_or_default())?;
+            std::fs::rename(&tmp, &idx_path)?;
+        }
+        Ok(())
+    }
+
+    pub fn finalize_writer(&mut self) -> Result<(), FsError> {
+        self.sync()?;
+        self.writer = None;
+        Ok(())
+    }
+
+    /// Number of indexed chunks (the segment tests assert against it).
+    #[allow(dead_code)]
+    pub fn len(&self) -> usize {
+        self.index.len()
+    }
+}
+
+/// Walk a segment's frames; returns (addr → (offset, len)), file end.
+type FrameIndex = (HashMap<Addr, (u64, u32)>, u64);
+fn scan_frames(path: &Path) -> Result<FrameIndex, FsError> {
+    let mut out = HashMap::new();
+    let raw = std::fs::read(path)?;
+    let mut off = 0usize;
+    while off + HEADER_LEN as usize <= raw.len() {
+        let len = u32::from_le_bytes(raw[off..off + 4].try_into().unwrap()) as usize;
+        if off + HEADER_LEN as usize + len > raw.len() {
+            break; // torn tail
+        }
+        let mut addr = String::with_capacity(64);
+        for b in &raw[off + 4..off + 4 + 32] {
+            addr.push_str(&format!("{b:02x}"));
+        }
+        out.insert(addr, (off as u64, len as u32));
+        off += HEADER_LEN as usize + len;
+    }
+    Ok((out, off as u64))
+}
+
+fn write_index(idx_path: &Path, index: &HashMap<Addr, SegLoc>, seg: u32) -> Result<(), FsError> {
+    let mut map: HashMap<Addr, (u64, u32)> = HashMap::new();
+    for (a, l) in index {
+        if l.seg == seg {
+            map.insert(a.clone(), (l.offset, l.len));
+        }
+    }
+    let tmp = idx_path.with_extension("tmp");
+    std::fs::write(&tmp, serde_json::to_vec(&map).unwrap_or_default())?;
+    std::fs::rename(&tmp, idx_path)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chunk;
+
+    fn tmp() -> tempfile::TempDir {
+        tempfile::tempdir().unwrap()
+    }
+
+    #[test]
+    fn batch_roundtrip_and_reopen() {
+        let dir = tmp();
+        let mut s = SegmentStore::open(&dir.path().join("segs")).unwrap();
+        let mut batch = Vec::new();
+        for i in 0..50u64 {
+            let data = vec![(i % 251) as u8 + 1; 600];
+            batch.push((chunk::addr_of(&data), chunk::compress_at(&data, 3).unwrap()));
+        }
+        let fresh = s.put_batch(&batch).unwrap();
+        assert_eq!(fresh, 50);
+        for (addr, payload) in &batch {
+            assert_eq!(s.get(addr).unwrap().unwrap().as_slice(), payload.as_slice());
+        }
+        // Reopen: the index survives (writer finalized on open path reads).
+        let mut s2 = SegmentStore::open(&dir.path().join("segs")).unwrap();
+        for (addr, payload) in &batch {
+            assert_eq!(s2.get(addr).unwrap().unwrap().as_slice(), payload.as_slice(), "reopened store must serve");
+        }
+        assert_eq!(s2.len(), 50);
+    }
+
+    #[test]
+    fn dedup_within_and_across_batches() {
+        let dir = tmp();
+        let mut s = SegmentStore::open(&dir.path().join("segs")).unwrap();
+        let data = vec![7u8; 100];
+        let addr = chunk::addr_of(&data);
+        let c = chunk::compress_at(&data, 3).unwrap();
+        assert_eq!(s.put_batch(&[(addr.clone(), c.clone())]).unwrap(), 1);
+        assert_eq!(s.put_batch(&[(addr.clone(), c.clone())]).unwrap(), 0, "second write dedups");
+        assert_eq!(s.get(&addr).unwrap().unwrap().as_slice(), c.as_slice());
+    }
+
+    #[test]
+    fn torn_tail_recovers_by_scan() {
+        let dir = tmp();
+        let segs = dir.path().join("segs");
+        {
+            let mut s = SegmentStore::open(&segs).unwrap();
+            let data = vec![3u8; 200];
+            s.put_batch(&[(chunk::addr_of(&data), chunk::compress_at(&data, 3).unwrap())]).unwrap();
+            // Simulate a crash: no idx.json, and a torn frame appended.
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new().append(true).open(segs.join("seg-0.seg")).unwrap();
+            f.write_all(&[0u8, 0, 0, 0, 1, 2, 3]).unwrap();
+        }
+        let mut s2 = SegmentStore::open(&segs).unwrap();
+        assert_eq!(s2.len(), 1, "the full frame recovers, the torn tail does not");
+        let data = vec![3u8; 200];
+        assert!(s2.get(&chunk::addr_of(&data)).unwrap().is_some());
+        // The index was rebuilt and persisted (self-healed).
+        assert!(segs.join("seg-0.idx.json").exists());
+    }
+}

@@ -1,0 +1,175 @@
+{
+  "ambient": {
+    "label": "measured",
+    "load_sample": "0:56  up 17 days, 12:29, 5 users, load averages: 5.84 5.12 5.25",
+    "rss_kb_at_start": 1824,
+    "swap": "vm.swapusage: total = 4096.00M  used = 3145.12M  free = 950.88M  (encrypted)"
+  },
+  "baselines": {
+    "apfs": {
+      "fixture_logical_bytes": 432128,
+      "label": "measured",
+      "w1_boot_cp_clone_p50_us": 25535,
+      "w1_boot_cp_clone_p95_us": 29781,
+      "w1_boot_cp_copy_p50_us": 48956,
+      "w1_boot_cp_copy_p95_us": 53574,
+      "w2_bigtree_cp_clone_p50_us": 120864,
+      "w2_bigtree_cp_clone_p95_us": 154666,
+      "w2_bigtree_cp_copy_p50_us": 257396,
+      "w2_bigtree_cp_copy_p95_us": 268619,
+      "w2_bigtree_tar_extract_p50_us": 321145,
+      "w2_bigtree_tar_extract_p95_us": 378159,
+      "w3_context_read_p50_us": 9,
+      "w3_context_read_p95_us": 11,
+      "w4_append_ops_per_s": 44747.43629631913,
+      "w4_write_ops_per_s": 16758.247837710514
+    },
+    "git": {
+      "label": "measured",
+      "w1_boot_worktree_add_p50_us": 42209,
+      "w1_boot_worktree_add_p95_us": 79018
+    },
+    "git_w2": {
+      "label": "measured",
+      "w2_clone_shared_p50_us": 174782,
+      "w2_clone_shared_p95_us": 194909
+    },
+    "ramdisk": {
+      "label": "measured",
+      "mount": "/Volumes/nodusbench",
+      "w3_context_read_p50_us": 6,
+      "w3_context_read_p95_us": 7,
+      "w4_append_ops_per_s": 79024.8366764066,
+      "w4_write_ops_per_s": 31415.811178785483
+    }
+  },
+  "meta": {
+    "host": "Pranavs-MacBook-Pro.local",
+    "label": "measured",
+    "notes": [
+      "cold-page cache control on macOS requires root; warm steady-state is the measured regime and is labeled as such",
+      "overlayfs is not measurable on this device (no Docker, no FUSE) — Linux/mini lane row carries the honest gap"
+    ],
+    "order": [
+      "baselines",
+      "nodusfs"
+    ],
+    "quick": true,
+    "ts": "epoch+1798440998207ms",
+    "wall_seconds": 12.856291083
+  },
+  "nodusfs": {
+    "store": {
+      "label": "measured",
+      "pack_hits_total": 8844,
+      "stats": {
+        "chunks": 17368,
+        "dedup_saved_bytes": 4884480,
+        "disk_bytes": 11182750,
+        "logical_bytes": 15824896,
+        "ram_bytes": 10940416,
+        "ram_evictions": 0,
+        "ram_hits": 32304,
+        "ram_misses": 0,
+        "sessions_open": 1
+      }
+    },
+    "w1": {
+      "label": "measured",
+      "open_session_cold_us": 8897,
+      "open_session_warm_p50_us": 4,
+      "open_session_warm_p95_us": 6,
+      "seal_once_us_note": "seal is the once-per-tree cost, not per-session"
+    },
+    "w2": {
+      "label": "measured",
+      "materialize_p50_us": 62200,
+      "materialize_p95_us": 62569
+    },
+    "w3": {
+      "label": "measured",
+      "pack_hits": 8844,
+      "read_p50_ns": 458,
+      "read_p95_ns": 750
+    },
+    "w4": {
+      "append_ops_per_s": 44780.202421740214,
+      "bytes_written": 9216000,
+      "label": "measured",
+      "write_ops_per_s": 18428.106644079704,
+      "write_ops_per_s_compression_level1": 22194.951039269705
+    },
+    "w5": {
+      "apfs_independent_trees_disk_bytes": 6881280,
+      "dedup_ratio_by_bytes": 4.44975556762629,
+      "journal_bytes": 630784,
+      "label": "measured",
+      "logical_bytes_written": 3276800,
+      "segments_du_bytes": 1097728,
+      "segments_du_note": "v1 packs chunks into 4 MiB segments, so du tracks the true stored size up to the segment tail; v0's per-object 4KiB block inflation is gone",
+      "sessions": 8,
+      "stored_bytes_written": 736400
+    },
+    "w6": {
+      "label": "measured",
+      "sweep": {
+        "1024kib": {
+          "file0_chunks": 8,
+          "file0_distinct_chunks": 8,
+          "file0_size": 6144,
+          "hit_rate": 0.0,
+          "hits": 0,
+          "hot_set_files": 100,
+          "hot_set_hit_rate": 0.75,
+          "misses": 24000,
+          "ram_bytes": 1048320,
+          "rss_kb": 49776,
+          "store_chunks": 8000,
+          "store_logical_bytes": 6144000
+        },
+        "256kib": {
+          "file0_chunks": 8,
+          "file0_distinct_chunks": 8,
+          "file0_size": 6144,
+          "hit_rate": 0.0,
+          "hits": 0,
+          "hot_set_files": 100,
+          "hot_set_hit_rate": 0.0,
+          "misses": 24000,
+          "ram_bytes": 261888,
+          "rss_kb": 47888,
+          "store_chunks": 8000,
+          "store_logical_bytes": 6144000
+        },
+        "4096kib": {
+          "file0_chunks": 8,
+          "file0_distinct_chunks": 8,
+          "file0_size": 6144,
+          "hit_rate": 0.0,
+          "hits": 0,
+          "hot_set_files": 100,
+          "hot_set_hit_rate": 0.75,
+          "misses": 24000,
+          "ram_bytes": 4194048,
+          "rss_kb": 53104,
+          "store_chunks": 8000,
+          "store_logical_bytes": 6144000
+        }
+      }
+    },
+    "w7": {
+      "label": "measured",
+      "per_session_us": 9798,
+      "rss_after_kb": 53120,
+      "rss_before_kb": 53104,
+      "teardown_wall_us_total": 78389
+    },
+    "w8": {
+      "journal_bytes_total": 770048,
+      "journal_overhead_pct": 3.99391270124021,
+      "label": "measured",
+      "write_ops_per_s_no_journal": 17598.8091519404,
+      "write_ops_per_s_with_journal": 16895.928077954028
+    }
+  }
+}

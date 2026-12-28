@@ -1,0 +1,159 @@
+// Copyright (c) 2026 Pranav Varshney and Nodus Factory contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! NodusFS — a content-addressed, RAM-first, COW-per-session filesystem for
+//! agent workloads. Design + frozen v0 interface: `docs/nodusfs.md`.
+//!
+//! The two traits below ARE the frozen v0 interface; everything else is
+//! implementation. The engine (and any other consumer) codes against
+//! `AgentFs`/`AgentView` so the prototype can be swapped for the FUSE-backed
+//! mini-lane build without touching call sites.
+
+pub use store::{NodusStore, open_session_on};
+
+pub mod chunk;
+pub mod journal;
+pub mod layer;
+pub mod segments;
+pub mod session;
+pub mod store;
+pub mod svc;
+
+use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::path::PathBuf;
+
+/// A content-addressed layer id: SHA-256 of the canonical manifest bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct LayerId(pub String);
+
+impl fmt::Display for LayerId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// A chunk address: hex SHA-256 of the uncompressed chunk bytes.
+pub type Addr = String;
+
+#[derive(Debug)]
+pub enum FsError {
+    NotFound(String),
+    Io(std::io::Error),
+    Corrupt(String),
+    BadLayer(String),
+}
+
+impl fmt::Display for FsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            FsError::NotFound(p) => write!(f, "not found: {p}"),
+            FsError::Io(e) => write!(f, "io: {e}"),
+            FsError::Corrupt(m) => write!(f, "corrupt: {m}"),
+            FsError::BadLayer(m) => write!(f, "bad layer: {m}"),
+        }
+    }
+}
+
+impl std::error::Error for FsError {}
+
+impl From<std::io::Error> for FsError {
+    fn from(e: std::io::Error) -> Self {
+        FsError::Io(e)
+    }
+}
+
+/// One entry's stat, the subset agent code asks for.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EntryStat {
+    pub size: u64,
+    pub chunk_count: usize,
+    /// Where the entry currently resolves: the session overlay or the base
+    /// layer (the provenance journal separately records every mutation).
+    pub source: &'static str,
+}
+
+/// Per-session accounting, the cache story at view granularity.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct ViewStats {
+    pub reads: u64,
+    pub writes: u64,
+    pub deletes: u64,
+    pub bytes_read: u64,
+    pub bytes_written: u64,
+    /// Chunk fetches this session served from the mmap'd base pack (the
+    /// zero-decompression path). The authoritative RAM-tier hit/miss
+    /// accounting lives in `StoreStats`, which is store-global by design.
+    pub pack_hits: u64,
+    pub commits: u64,
+    pub journal_ops: u64,
+}
+
+/// Store-wide accounting — hit rate per GB of RAM is a first-class output.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct StoreStats {
+    /// Chunk reads served from the RAM tier.
+    pub ram_hits: u64,
+    /// Chunk reads that went to disk.
+    pub ram_misses: u64,
+    /// Bytes currently resident in the RAM tier.
+    pub ram_bytes: u64,
+    pub ram_evictions: u64,
+    /// Logical bytes stored minus physical bytes stored (dedup + compression).
+    pub dedup_saved_bytes: u64,
+    /// Logical bytes across all stored content.
+    pub logical_bytes: u64,
+    /// Physical bytes in the object store (compressed, deduped).
+    pub disk_bytes: u64,
+    /// Distinct chunks stored.
+    pub chunks: u64,
+    /// Sessions currently open.
+    pub sessions_open: u64,
+}
+
+/// Store configuration. `ram_budget_bytes` defaults to 256 MiB (§6).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoreConfig {
+    pub root: PathBuf,
+    pub ram_budget_bytes: u64,
+    pub journal_enabled: bool,
+    /// Serve base-layer reads through the mmap'd pack when present.
+    pub use_pack: bool,
+    /// zstd level for object compression (default 3; the bench measures the
+    /// write-throughput tradeoff at level 1 vs 3).
+    pub compression_level: i32,
+}
+
+impl StoreConfig {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        StoreConfig {
+            root: root.into(),
+            ram_budget_bytes: 256 * 1024 * 1024,
+            journal_enabled: true,
+            use_pack: true,
+            compression_level: 3,
+        }
+    }
+}
+
+/// The frozen v0 store facade.
+pub trait AgentFs: Send + Sync {
+    fn open_session(&self, base: Option<LayerId>) -> Result<Box<dyn AgentView + Send>, FsError>;
+    fn seal_snapshot(&self, root: &std::path::Path) -> Result<LayerId, FsError>;
+    fn materialize(&self, layer: &LayerId, dest: &std::path::Path) -> Result<(), FsError>;
+    fn stats(&self) -> StoreStats;
+}
+
+/// The frozen v0 per-session COW view. Drop of the handle = teardown.
+pub trait AgentView: Send {
+    fn read(&self, path: &str) -> Result<Vec<u8>, FsError>;
+    fn write(&mut self, path: &str, data: &[u8]) -> Result<(), FsError>;
+    /// Appends are the transcript/ledger shape; v0 implements them as
+    /// read+re-chunk+write (the tail-chunk optimization is a v1 note).
+    fn append(&mut self, path: &str, data: &[u8]) -> Result<(), FsError>;
+    fn delete(&mut self, path: &str) -> Result<(), FsError>;
+    fn stat(&self, path: &str) -> Option<EntryStat>;
+    fn list(&self, prefix: &str) -> Vec<String>;
+    fn commit(&mut self) -> Result<LayerId, FsError>;
+    fn stats(&self) -> ViewStats;
+}
