@@ -51,7 +51,7 @@ fn main() {
             "order": ["baselines", "nodusfs"],
             "notes": [
                 "cold-page cache control on macOS requires root; warm steady-state is the measured regime and is labeled as such",
-                "overlayfs is not measurable on this device (no Docker, no FUSE) — Linux/mini lane row carries the honest gap",
+                "overlayfs is not measurable on this device (no Docker, no FUSE); the Linux/mini lane row carries the honest gap",
             ],
         },
         "ambient": ambient(),

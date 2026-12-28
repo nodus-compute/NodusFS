@@ -75,15 +75,15 @@ recorded run, same labels).
 | session boot (open COW view) | **2-4 µs** p50 (cold first open 15-25 ms incl. the one-time pack build) | `git worktree add` 38-40 ms · `cp -c` 22-23 ms | ~10,000× / ~7,000× | measured |
 | checkout-equivalent (materialize) | **58-66 ms** | `cp -c` 101-108 ms · `cp -R` 176-208 ms · `git clone --shared` 142-168 ms | 1.6-2.4× | measured |
 | first-token context read | **417 ns** p50 | APFS 8-9 µs · RAM disk 5-6 µs | 13-21× | measured (RAM-resident chunks + mmap pack) |
-| small-file writes (2 KiB transcript shape) | **22,195-23,541 ops/s at zstd-1 = 1.26-1.32× APFS; 18,428 at zstd-3 = 1.10× APFS** | APFS 17-22k ops/s | at parity to ahead | measured |
-| appends (5,000 appends after 5,000 creates) | **exact APFS parity** (44,780 vs 44,747 ops/s) | APFS | parity | measured |
+| small-file writes (2 KiB transcript shape) | recorded runs: **22,195-23,541 ops/s at zstd-1 = 1.26-1.32× APFS**; 18,428 at zstd-3 = 1.10× APFS · fresh rerun (ambient 5.1): **27,378 ops/s at zstd-1 = 1.11× APFS** | APFS same-run 16,758-24,702 ops/s | at parity to ahead; the ratio moves with ambient (both sides measured in the same run) | measured |
+| appends (5,000 appends after 5,000 creates) | recorded run: **exact APFS parity** (44,780 vs 44,747 ops/s) · fresh rerun (ambient 5.1): 53,088 vs APFS 61,642 = 0.86× | APFS | parity in the loaded window, behind in the quiet one; the append path re-chunks the file, the known v1 fix is tail-only edits | measured |
 | dedup (8 concurrent sessions, 90% shared) | **4.45×** by bytes (3.28 MB logical → 736 KB stored) | 8 independent APFS trees = 6.88 MB | stores ~11% of the copies | measured |
-| swarm bus roundtrip (publish → wake → read, 16 KiB) | **13.9 ms** p50 / 16.6 ms p95 | raw UDS socket echo 49 µs p50 | the gap is the product: durable (fsync before publish), content-addressed, rebased, journaled | measured |
-| swarm publish scaling | **91 → 126 msgs/s aggregate** at N=2 → 16 writers (fsync-bound, ~8 ms/commit) | n/a (ours-only curve) | aggregate flat as N grows; per-writer falls | measured |
+| swarm bus roundtrip (publish → wake → read, 16 KiB) | recorded: **13.9 ms** p50 / 16.6 ms p95 · fresh rerun (ambient 5.1): **10.9 ms** p50 / 12.3 ms p95 | raw UDS socket echo 19-49 µs p50 | the gap is the product: durable (fsync before publish), content-addressed, rebased, journaled | measured |
+| swarm publish scaling | recorded: **91 → 126 msgs/s aggregate** at N=2 → 16 · fresh rerun: 113-147 msgs/s across N=2-16 (fsync-bound) | n/a (ours-only curve) | aggregate flat as N grows; per-writer falls | measured |
 | tokens per 16 KiB bus message | **0** (payload never enters a prompt) | words-in-prompt ~4,096 tokens (estimated at 4 chars/token) | the bus moves payload without prompt tokens | arithmetic / estimated |
-| RAM tier | caps exactly at budget (unit-proven); hot-set hit rate 100% steady-state after one warm pass, 0% under cyclic sweeps (honest LRU worst case) | n/a (ours-only curve) | — | measured |
-| teardown | 10 ms/session (journal fsync) | — | — | measured |
-| provenance journal overhead | single-digit % of write throughput | — | — | measured |
+| RAM tier | caps exactly at budget (unit-proven); hot-set hit rate 100% steady-state after one warm pass, 0% under cyclic sweeps (honest LRU worst case) | n/a (ours-only curve) | n/a | measured |
+| teardown | 10 ms/session (journal fsync) | n/a | n/a | measured |
+| provenance journal overhead | single-digit % of write throughput | n/a | n/a | measured |
 
 ### The honest loss history
 
@@ -177,23 +177,23 @@ monorepo's docs.
 
 ## Roadmap
 
-- **v1 swarm primitives** — the design and the measured bus rows are in
+- **v1 swarm primitives**: the design and the measured bus rows are in
   (§11); the `SwarmView` implementation is in flight on the monorepo's
   wave-B lane and lands here.
-- **Faster swarm commits** — the fsync-bound publish (~8 ms/commit) is the
+- **Faster swarm commits**: the fsync-bound publish (~8 ms/commit) is the
   bus roundtrip's floor; group commit and narrower syncs are the next levers
   (the durability ordering contract stays).
-- **Linux-lane comparisons** — overlayfs, ZFS/btrfs snapshot/clone rows, and
+- **Linux-lane comparisons**: overlayfs, ZFS/btrfs snapshot/clone rows, and
   JuiceFS on the Factory Mac mini (the same harness runs there unmodified
   via `--posix-dir` baselines); the rows stay honest gaps until measured.
-- **CDC chunking** — content-defined chunking for shifted-insert edits, with
+- **CDC chunking**: content-defined chunking for shifted-insert edits, with
   its own bench.
-- **Tail-only chunk edits** — appends currently re-chunk the file; a
+- **Tail-only chunk edits**: appends currently re-chunk the file; a
   tail-only edit keeps the shared prefix chunks and stores only the new tail.
-- **FUSE3 mount** — the Linux mount seam behind the same trait.
-- **`nodusfs-gc`** — content-addressed garbage collection of uncommitted
+- **FUSE3 mount**: the Linux mount seam behind the same trait.
+- **`nodusfs-gc`**: content-addressed garbage collection of uncommitted
   floating chunks (v0 reports zero-reference chunks; it does not reap them).
-- **Crates.io + git dependency** — the monorepo consumes NodusFS via a path
+- **Crates.io + git dependency**: the monorepo consumes NodusFS via a path
   dependency today; a git dependency or crates.io comes later.
 
 ## CI: local-first
