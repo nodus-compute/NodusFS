@@ -17,65 +17,113 @@ use std::sync::{Arc, Mutex};
 
 /// The RAM-first tier: an LRU over decompressed chunks with a byte budget.
 /// High occupancy is the healthy state (fill-RAM-with-cache); eviction is
-/// demotion — everything is durable in `objects/` the moment it is written.
+/// demotion: everything is durable in `objects/` the moment it is written.
+/// Values are `Arc<[u8]>` so a hit is a refcount bump, not a memcpy, and
+/// the LRU is an intrusive doubly-linked list over a slab (O(1) touch and
+/// evict; the previous scan searched a min over every stamp per candidate).
 #[derive(Debug)]
 struct RamTier {
-    map: HashMap<Addr, Vec<u8>>,
-    order: Vec<Addr>,
+    map: HashMap<Addr, u32>,
+    nodes: Vec<LruNode>,
+    free: Vec<u32>,
+    head: Option<u32>,
+    tail: Option<u32>,
     bytes: u64,
     budget: u64,
-    clock: u64,
-    stamp: HashMap<Addr, u64>,
+}
+
+#[derive(Debug)]
+struct LruNode {
+    addr: Addr,
+    value: Arc<[u8]>,
+    prev: Option<u32>,
+    next: Option<u32>,
 }
 
 impl RamTier {
     fn new(budget: u64) -> Self {
-        RamTier { map: HashMap::new(), order: Vec::new(), bytes: 0, budget, clock: 0, stamp: HashMap::new() }
-    }
-
-    fn get(&mut self, addr: &Addr) -> Option<Vec<u8>> {
-        if let Some(v) = self.map.get(addr) {
-            self.clock += 1;
-            self.stamp.insert(addr.clone(), self.clock);
-            Some(v.clone())
-        } else {
-            None
+        RamTier {
+            map: HashMap::new(),
+            nodes: Vec::new(),
+            free: Vec::new(),
+            head: None,
+            tail: None,
+            bytes: 0,
+            budget,
         }
     }
 
-    fn put(&mut self, addr: Addr, value: Vec<u8>) -> u64 {
+    fn unlink(&mut self, slot: u32) {
+        let (prev, next) = (self.nodes[slot as usize].prev, self.nodes[slot as usize].next);
+        match prev {
+            Some(p) => self.nodes[p as usize].next = next,
+            None => self.head = next,
+        }
+        match next {
+            Some(n) => self.nodes[n as usize].prev = prev,
+            None => self.tail = prev,
+        }
+    }
+
+    fn push_front(&mut self, slot: u32) {
+        self.nodes[slot as usize].prev = None;
+        self.nodes[slot as usize].next = self.head;
+        if let Some(h) = self.head {
+            self.nodes[h as usize].prev = Some(slot);
+        }
+        self.head = Some(slot);
+        if self.tail.is_none() {
+            self.tail = Some(slot);
+        }
+    }
+
+    fn get(&mut self, addr: &Addr) -> Option<Arc<[u8]>> {
+        let slot = *self.map.get(addr)?;
+        self.unlink(slot);
+        self.push_front(slot);
+        Some(self.nodes[slot as usize].value.clone())
+    }
+
+    fn put(&mut self, addr: Addr, value: Arc<[u8]>) -> u64 {
         let cost = value.len() as u64;
         if cost > self.budget {
             return 0; // a chunk bigger than the whole budget never caches
         }
-        self.clock += 1;
-        let now = self.clock;
-        match self.map.insert(addr.clone(), value) {
-            None => {
-                self.order.push(addr.clone());
-                self.bytes += cost;
-            }
-            Some(old) => {
-                // Overwrite: the replaced bytes leave the budget, the new
-                // ones enter it (same-chunk re-puts are net zero).
-                self.bytes = self.bytes + cost - old.len() as u64;
-            }
-        }
-        self.stamp.insert(addr, now);
         let mut evicted = 0u64;
+        if let Some(&slot) = self.map.get(&addr) {
+            // Overwrite: the replaced bytes leave the budget, the new
+            // ones enter it (same-chunk re-puts are net zero).
+            self.bytes = self.bytes + cost - self.nodes[slot as usize].value.len() as u64;
+            self.nodes[slot as usize].value = value;
+            self.unlink(slot);
+            self.push_front(slot);
+        } else {
+            let slot = match self.free.pop() {
+                Some(s) => {
+                    self.nodes[s as usize] = LruNode { addr: addr.clone(), value, prev: None, next: None };
+                    s
+                }
+                None => {
+                    self.nodes.push(LruNode { addr: addr.clone(), value, prev: None, next: None });
+                    (self.nodes.len() - 1) as u32
+                }
+            };
+            self.map.insert(addr, slot);
+            self.push_front(slot);
+            self.bytes += cost;
+        }
         while self.bytes > self.budget {
-            let victim = match self.order.iter().position(|a| {
-                self.stamp.get(a).copied().unwrap_or(0)
-                    == self.stamp.values().copied().min().unwrap_or(0)
-            }) {
-                Some(i) => self.order.remove(i),
+            let victim = match self.tail {
+                Some(t) => t,
                 None => break,
             };
-            if let Some(v) = self.map.remove(&victim) {
-                self.stamp.remove(&victim);
-                self.bytes = self.bytes.saturating_sub(v.len() as u64);
-                evicted += 1;
-            }
+            let len = self.nodes[victim as usize].value.len() as u64;
+            let victim_addr = std::mem::take(&mut self.nodes[victim as usize].addr);
+            self.unlink(victim);
+            self.map.remove(&victim_addr);
+            self.free.push(victim);
+            self.bytes = self.bytes.saturating_sub(len);
+            evicted += 1;
         }
         evicted
     }
@@ -171,34 +219,42 @@ impl NodusStore {
     /// (per-write syscalls: one segment write + one journal record, versus
     /// v0's four-plus per chunk). Returns the addresses in input order.
     pub(crate) fn put_chunks(&self, chunks: &[&[u8]]) -> Result<Vec<Addr>, FsError> {
-        let mut addrs = Vec::with_capacity(chunks.len());
+        let addrs: Vec<Addr> = chunks.iter().map(|b| chunk::addr_of(b)).collect();
         let mut batch: Vec<(Addr, Vec<u8>)> = Vec::new();
-        let mut fresh_bytes = 0u64;
         let mut fresh_compressed = 0u64;
-        for bytes in chunks {
-            let addr = chunk::addr_of(bytes);
-            let known = {
-                let seg = self.segments.lock().unwrap();
-                seg.contains(&addr) || self.object_path(&addr).exists()
-            };
-            if !known {
-                let stored = chunk::compress_at(bytes, self.cfg.compression_level)?;
-                fresh_bytes += bytes.len() as u64;
-                fresh_compressed += stored.len() as u64;
-                batch.push((addr.clone(), stored));
+        let mut dedup_saved = 0u64;
+        let mut logical = 0u64;
+        // One short segments lock for the whole batch's dedup check; the
+        // compression (the CPU-bound part) runs outside it so concurrent
+        // writers don't serialize on zstd.
+        let known: Vec<bool> = {
+            let seg = self.segments.lock().unwrap();
+            addrs.iter().map(|a| seg.contains(a)).collect()
+        };
+        for (i, bytes) in chunks.iter().enumerate() {
+            logical += bytes.len() as u64;
+            if known[i] || self.object_path(&addrs[i]).exists() {
+                dedup_saved += bytes.len() as u64;
             } else {
-                self.stats.lock().unwrap().store.dedup_saved_bytes += bytes.len() as u64;
+                let stored = chunk::compress_at(bytes, self.cfg.compression_level)?;
+                fresh_compressed += stored.len() as u64;
+                batch.push((addrs[i].clone(), stored));
             }
-            self.stats.lock().unwrap().store.logical_bytes += bytes.len() as u64;
-            addrs.push(addr);
         }
-        if !batch.is_empty() {
-            let fresh = self.segments.lock().unwrap().put_batch(&batch)?;
+        {
+            let mut seg = self.segments.lock().unwrap();
+            if !batch.is_empty() {
+                let fresh = seg.put_batch(&batch)?;
+                let mut s = self.stats.lock().unwrap();
+                s.store.disk_bytes += fresh_compressed;
+                s.store.chunks += fresh;
+            }
+            // The batch's accounting lands in one critical section instead
+            // of two mutex round-trips per chunk.
             let mut s = self.stats.lock().unwrap();
-            s.store.disk_bytes += fresh_compressed;
-            s.store.chunks += fresh;
+            s.store.dedup_saved_bytes += dedup_saved;
+            s.store.logical_bytes += logical;
         }
-        let _ = fresh_bytes;
         // One floating reference per chunk until a layer or a drop accounts
         // for it, then straight into the RAM tier (§6: writes are about to
         // be re-read by the agent loop).
@@ -209,28 +265,32 @@ impl NodusStore {
             }
         }
         let mut ram = self.ram.lock().unwrap();
+        let mut evictions = 0u64;
         for (addr, bytes) in addrs.iter().zip(chunks.iter()) {
-            let evicted = ram.put(addr.clone(), bytes.to_vec());
-            if evicted > 0 {
-                drop(ram);
-                self.stats.lock().unwrap().store.ram_evictions += evicted;
-                ram = self.ram.lock().unwrap();
-            }
+            evictions += ram.put(addr.clone(), bytes.to_vec().into());
         }
         drop(ram);
+        if evictions > 0 {
+            self.stats.lock().unwrap().store.ram_evictions += evictions;
+        }
         Ok(addrs)
     }
 
-    /// Durability point for the segment store: fsync the open segment and
-    /// persist its index. Called before a manifest is published (commit)
-    /// and on session drop, so the journal never references unwritten data.
+    /// Durability point for the segment store: fdatasync the open segment
+    /// (data + size; the file is append-only, so no other metadata can
+    /// change). Called before a manifest is published (commit) and on
+    /// session drop, so the journal never references unwritten data.
     pub(crate) fn sync_data(&self) -> Result<(), FsError> {
         self.segments.lock().unwrap().sync()
     }
 
     /// Read one chunk: RAM tier first, then the segment store, then the
-    /// legacy per-chunk object directory (v0 stores stay readable).
-    pub(crate) fn get_chunk(&self, addr: &Addr) -> Result<Vec<u8>, FsError> {
+    /// legacy per-chunk object directory (v0 stores stay readable). The
+    /// `Arc<[u8]>` return makes a RAM hit a refcount bump: the caller
+    /// copies once into its own buffer instead of paying a clone plus a
+    /// copy, and a miss's decompressed bytes enter the tier without a
+    /// second copy.
+    pub(crate) fn get_chunk(&self, addr: &Addr) -> Result<Arc<[u8]>, FsError> {
         if let Some(v) = self.ram.lock().unwrap().get(addr) {
             self.stats.lock().unwrap().store.ram_hits += 1;
             return Ok(v);
@@ -251,7 +311,7 @@ impl NodusStore {
                 }
             }
         };
-        let bytes = chunk::decompress(&stored)?;
+        let bytes: Arc<[u8]> = Arc::from(chunk::decompress(&stored)?);
         self.stats.lock().unwrap().store.ram_misses += 1;
         let mut ram = self.ram.lock().unwrap();
         let evicted = ram.put(addr.clone(), bytes.clone());
@@ -331,9 +391,11 @@ impl NodusStore {
         }
         let id = manifest.layer.clone();
         let mpath = self.cfg.root.join("layers").join(format!("{}.json", id.0));
-        let tmp = mpath.with_extension("tmp");
-        std::fs::write(&tmp, serde_json::to_vec(&manifest).unwrap())?;
-        std::fs::rename(&tmp, &mpath)?;
+        // Durability ordering (the documented contract): the chunk data is
+        // synced before the manifest that references it is published, and
+        // the manifest's own bytes are synced before the rename.
+        self.sync_data()?;
+        Self::write_manifest_atomically(&mpath, &manifest)?;
         self.add_layer_to_cache(Arc::new(manifest));
         if let Some(j) = &self.journal {
             j.record(serde_json::json!({
@@ -342,6 +404,21 @@ impl NodusStore {
             }));
         }
         Ok(id)
+    }
+
+    /// Write a layer manifest durably: the bytes hit the tmp file and are
+    /// fdatasync'd before the atomic rename publishes them. A manifest that
+    /// exists on disk is then always readable after a crash.
+    pub(crate) fn write_manifest_atomically(mpath: &Path, manifest: &LayerManifest) -> Result<(), FsError> {
+        let tmp = mpath.with_extension("tmp");
+        {
+            use std::io::Write;
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(&serde_json::to_vec(manifest).unwrap())?;
+            f.sync_data()?;
+        }
+        std::fs::rename(&tmp, mpath)?;
+        Ok(())
     }
 
     /// Export a layer back into a real directory (checkout-equivalent).
@@ -433,16 +510,22 @@ impl NodusStore {
         let mpath = self.cfg.root.join("layers").join(format!("{}.json", id.0));
         if !mpath.exists() {
             self.sync_data()?;
-            let tmp = mpath.with_extension("tmp");
-            std::fs::write(&tmp, serde_json::to_vec(&manifest).unwrap())?;
-            std::fs::rename(&tmp, &mpath)?;
+            Self::write_manifest_atomically(&mpath, &manifest)?;
         }
         self.add_layer_to_cache(Arc::new(manifest));
         let dir = self.swarm_ns_path(ns);
         std::fs::create_dir_all(&dir)?;
         let head = dir.join("head");
+        // The head is the swarm's truth pointer: its bytes are fdatasync'd
+        // before the rename publishes them (a crash then never leaves a
+        // head that names a layer it cannot name).
         let tmp = head.with_extension("tmp");
-        std::fs::write(&tmp, format!("{}\n", id.0))?;
+        {
+            use std::io::Write;
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(format!("{}\n", id.0).as_bytes())?;
+            f.sync_data()?;
+        }
         std::fs::rename(&tmp, &head)?;
         // Bus wake: every waiter sees the new generation without polling.
         let mut gen = self.swarm_gen.lock().unwrap();
@@ -618,13 +701,13 @@ mod tests {
         let store = NodusStore::open(StoreConfig::new(dir.path())).unwrap();
         let data = vec![42u8; 1000];
         let addr = store.put_chunk(&data).unwrap();
-        assert_eq!(store.get_chunk(&addr).unwrap(), data);
+        assert_eq!(store.get_chunk(&addr).unwrap().as_ref(), data.as_slice());
         // Force a disk read by evicting: a fresh store with a tiny budget.
         let tiny = StoreConfig { ram_budget_bytes: 1, ..StoreConfig::new(dir.path().join("b")) };
         let s2 = NodusStore::open(tiny).unwrap();
         let a2 = s2.put_chunk(&data).unwrap();
         assert_eq!(addr_of(&data), a2);
-        assert_eq!(s2.get_chunk(&a2).unwrap(), data);
+        assert_eq!(s2.get_chunk(&a2).unwrap().as_ref(), data.as_slice());
     }
 
     #[test]
@@ -717,17 +800,18 @@ mod lru_tests {
 #[cfg(test)]
 mod ram_tier_tests {
     use super::RamTier;
+    use std::sync::Arc;
 
     #[test]
     fn eviction_stops_at_the_budget() {
         let mut t = RamTier::new(300);
         for k in ['a', 'b', 'c', 'd', 'e', 'f'] {
-            t.put(k.to_string(), vec![0u8; 100]);
+            t.put(k.to_string(), Arc::from(vec![0u8; 100]));
         }
         assert_eq!(t.map.len(), 3, "three 100-byte chunks fit a 300-byte budget");
         assert_eq!(t.resident_bytes(), 300);
         // Re-put of a resident chunk must not double-count.
-        t.put("f".to_string(), vec![0u8; 100]);
+        t.put("f".to_string(), Arc::from(vec![0u8; 100]));
         assert_eq!(t.resident_bytes(), 300);
         assert_eq!(t.map.len(), 3);
     }
@@ -736,10 +820,10 @@ mod ram_tier_tests {
     fn get_bumps_recency() {
         let mut t = RamTier::new(300);
         for k in ['a', 'b', 'c'] {
-            t.put(k.to_string(), vec![0u8; 100]);
+            t.put(k.to_string(), Arc::from(vec![0u8; 100]));
         }
         t.get(&"a".to_string());
-        t.put("d".to_string(), vec![0u8; 100]); // evicts b (LRU), not a
+        t.put("d".to_string(), Arc::from(vec![0u8; 100])); // evicts b (LRU), not a
         assert!(t.map.contains_key("a"), "recently used chunk survives");
         assert!(!t.map.contains_key("b"));
     }

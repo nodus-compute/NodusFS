@@ -40,10 +40,12 @@ impl Journal {
         self.bytes_written.fetch_add(line.len() as u64, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// Durability point: flush + fdatasync (the file is append-only, so
+    /// data + size are the only metadata that can matter).
     pub fn sync(&self) {
         let mut f = self.inner.lock().unwrap();
         let _ = f.flush();
-        let _ = f.get_ref().sync_all();
+        let _ = f.get_ref().sync_data();
     }
 
     /// Replay: parse every complete line, skipping a torn tail (last line

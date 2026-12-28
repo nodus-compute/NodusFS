@@ -233,6 +233,10 @@ impl crate::AgentView for Session {
             }
         }
         let manifest = LayerManifest::build(entries);
+        // Durability ordering (the documented contract): the segment store
+        // syncs BEFORE the manifest is published and the journal records
+        // the commit, so the journal never references unwritten data.
+        self.store.sync_data()?;
         for e in &manifest.entries {
             for c in &e.chunks {
                 if self.floating.get(c).copied().unwrap_or(0) > 0 {
@@ -254,13 +258,8 @@ impl crate::AgentView for Session {
         let id = manifest.layer.clone();
         let mpath = self.store.cfg.root.join("layers").join(format!("{}.json", id.0));
         if !mpath.exists() {
-            let tmp = mpath.with_extension("tmp");
-            std::fs::write(&tmp, serde_json::to_vec(&manifest).unwrap())?;
-            std::fs::rename(&tmp, &mpath)?;
+            NodusStore::write_manifest_atomically(&mpath, &manifest)?;
         }
-        // Durability ordering: the segment store fsyncs before the manifest
-        // is published and the journal records the commit.
-        self.store.sync_data()?;
         self.store.add_layer_to_cache(Arc::new(manifest));
         self.base = Some(id.clone());
         self.base_manifest = Some(self.store.manifest_for(&id)?);

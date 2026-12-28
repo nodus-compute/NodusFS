@@ -22,12 +22,25 @@ pub fn addr_of(chunk: &[u8]) -> Addr {
     hex(&h.finalize())
 }
 
+/// Table-driven hex: one lookup per nibble instead of a heap-allocating
+/// `format!` per byte (the address path runs on every chunk write and read).
+const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
+
 pub fn hex(bytes: &[u8]) -> String {
     let mut s = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        s.push_str(&format!("{b:02x}"));
+    for &b in bytes {
+        s.push(HEX_DIGITS[(b >> 4) as usize] as char);
+        s.push(HEX_DIGITS[(b & 0x0f) as usize] as char);
     }
     s
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        _ => None,
+    }
 }
 
 /// Inverse of `hex` for the service shim's payload encoding.
@@ -35,8 +48,12 @@ pub fn unhex(s: &str) -> Option<Vec<u8>> {
     if !s.len().is_multiple_of(2) {
         return None;
     }
-    (0..s.len() / 2)
-        .map(|i| u8::from_str_radix(s.get(i * 2..i * 2 + 2)?, 16).ok())
+    let b = s.as_bytes();
+    (0..b.len() / 2)
+        .map(|i| match (hex_val(b[2 * i]), hex_val(b[2 * i + 1])) {
+            (Some(hi), Some(lo)) => Some(hi << 4 | lo),
+            _ => None,
+        })
         .collect()
 }
 

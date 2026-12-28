@@ -19,7 +19,7 @@
 
 use crate::{Addr, FsError};
 use std::collections::HashMap;
-use std::io::{Seek, SeekFrom, Write};
+use std::io::Write;
 
 /// The segment index: content address -> (offset in the segment, payload length),
 /// plus the segment's end offset when scanning a file.
@@ -41,6 +41,9 @@ struct Writer {
     id: u32,
     file: std::fs::File,
     offset: u64,
+    /// This segment's own frames (addr, offset, len): the roll-time index
+    /// write reads this instead of filtering the whole store index.
+    frames: Vec<(Addr, u64, u32)>,
 }
 
 pub(crate) struct SegmentStore {
@@ -66,31 +69,34 @@ impl SegmentStore {
             }
         }
         ids.sort_unstable();
-        for id in ids {
+        for (i, &id) in ids.iter().enumerate() {
             let seg_path = dir.join(format!("seg-{id}.seg"));
             let idx_path = dir.join(format!("seg-{id}.idx.json"));
-            let built = if idx_path.exists() {
+            let is_tail = i + 1 == ids.len();
+            if idx_path.exists() && !is_tail {
+                // A rolled segment is immutable: its roll-time index covers
+                // it fully, so the index is the fast path.
                 let raw = std::fs::read_to_string(&idx_path)?;
                 let parsed: HashMap<Addr, (u64, u32)> = serde_json::from_str(&raw)
                     .map_err(|e| FsError::Corrupt(format!("segment {id} index: {e}")))?;
                 for (addr, (offset, len)) in parsed {
                     index.insert(addr, SegLoc { seg: id, offset, len });
                 }
-                true
             } else {
-                // No index (crash before finalize): rebuild from the frames.
+                // The tail segment is always scanned: frames appended after
+                // the last index write (or a missing index after a crash)
+                // are recovered here, and a torn tail is truncated. The
+                // scan is the authority; the index is a cache.
                 let (map, end) = scan_frames(&seg_path)?;
+                write_index_map(&idx_path, &map)?;
                 for (addr, (offset, len)) in map {
                     index.insert(addr, SegLoc { seg: id, offset, len });
                 }
                 // Self-heal: truncate any torn tail beyond the last full
-                // frame and persist the rebuilt index.
+                // frame.
                 let f = std::fs::OpenOptions::new().write(true).open(&seg_path)?;
                 f.set_len(end)?;
-                write_index(&idx_path, &index, id)?;
-                true
-            };
-            let _ = built;
+            }
         }
         let next_seg = index.values().map(|l| l.seg).max().map(|m| m + 1).unwrap_or(0);
         Ok(SegmentStore { dir: dir.to_path_buf(), index, files: HashMap::new(), writer: None, next_seg })
@@ -113,12 +119,9 @@ impl SegmentStore {
             }
             let off_in_buf = buf.len() as u64;
             buf.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-            let mut ab = [0u8; 32];
-            for (i, pair) in addr.as_bytes().chunks(2).enumerate() {
-                let hex = std::str::from_utf8(pair).unwrap_or("00");
-                ab[i] = u8::from_str_radix(hex, 16)
-                    .map_err(|_| FsError::Corrupt(format!("bad addr {addr}")))?;
-            }
+            let ab = crate::chunk::unhex(addr)
+                .filter(|v| v.len() == 32)
+                .ok_or_else(|| FsError::Corrupt(format!("bad addr {addr}")))?;
             buf.extend_from_slice(&ab);
             buf.extend_from_slice(payload);
             frames.push((addr.clone(), off_in_buf, payload.len() as u32));
@@ -138,7 +141,7 @@ impl SegmentStore {
             self.next_seg += 1;
             let path = self.dir.join(format!("seg-{id}.seg"));
             let file = std::fs::OpenOptions::new().create(true).read(true).append(true).open(&path)?;
-            self.writer = Some(Writer { id, file, offset: 0 });
+            self.writer = Some(Writer { id, file, offset: 0, frames: Vec::new() });
         }
         let w = self.writer.as_mut().unwrap();
         let base = w.offset;
@@ -148,8 +151,10 @@ impl SegmentStore {
                 offset: base + off_in_buf,
                 len: *len,
             });
+            w.frames.push((addr.clone(), base + off_in_buf, *len));
         }
-        w.file.seek(SeekFrom::End(0)).ok();
+        // Append mode: every write lands at the file end; the internal
+        // offset tracks it without a seek syscall per batch.
         w.file.write_all(&buf)?;
         w.offset += buf.len() as u64;
         Ok(fresh)
@@ -190,29 +195,36 @@ impl SegmentStore {
         Ok(Some(raw[HEADER_LEN as usize..].to_vec()))
     }
 
-    /// Durability point: flush the batch buffer, fsync the segment, persist
-    /// its index. Called before a manifest is published (commit) and on
-    /// session drop.
+    /// Durability point: fdatasync the segment (data + size; append-only,
+    /// so no other metadata matters). The per-segment index is NOT written
+    /// here any more: it serialized the segment's whole frame map on every
+    /// commit and every drop (the measured ~8 ms commit floor was mostly
+    /// this JSON rebuild). The index is written at segment roll instead;
+    /// a crash before the roll is recovered by the frame scan at open
+    /// (self-describing frames; the scan is the authority and is tested).
     pub fn sync(&mut self) -> Result<(), FsError> {
         if let Some(w) = &mut self.writer {
-            w.file.sync_all()?;
-            let idx_path = self.dir.join(format!("seg-{}.idx.json", w.id));
-            let mut map: HashMap<Addr, (u64, u32)> = HashMap::new();
-            for (a, l) in &self.index {
-                if l.seg == w.id {
-                    map.insert(a.clone(), (l.offset, l.len));
-                }
-            }
-            let tmp = idx_path.with_extension("tmp");
-            std::fs::write(&tmp, serde_json::to_vec(&map).unwrap_or_default())?;
-            std::fs::rename(&tmp, &idx_path)?;
+            w.file.sync_data()?;
         }
         Ok(())
     }
 
+    /// Close the current segment: fdatasync its data, then persist its
+    /// roll-time index (built from the writer's own frame list, not by
+    /// filtering the whole store index). Rolled segments are immutable, so
+    /// this index is complete and trusted at every later open.
     pub fn finalize_writer(&mut self) -> Result<(), FsError> {
-        self.sync()?;
-        self.writer = None;
+        if let Some(w) = &mut self.writer {
+            w.file.sync_data()?;
+            let idx_path = self.dir.join(format!("seg-{}.idx.json", w.id));
+            let map: HashMap<Addr, (u64, u32)> = w
+                .frames
+                .iter()
+                .map(|(a, off, len)| (a.clone(), (*off, *len)))
+                .collect();
+            write_index_map(&idx_path, &map)?;
+            self.writer = None;
+        }
         Ok(())
     }
 
@@ -233,23 +245,14 @@ fn scan_frames(path: &Path) -> Result<FrameIndex, FsError> {
         if off + HEADER_LEN as usize + len > raw.len() {
             break; // torn tail
         }
-        let mut addr = String::with_capacity(64);
-        for b in &raw[off + 4..off + 4 + 32] {
-            addr.push_str(&format!("{b:02x}"));
-        }
+        let addr = crate::chunk::hex(&raw[off + 4..off + 4 + 32]);
         out.insert(addr, (off as u64, len as u32));
         off += HEADER_LEN as usize + len;
     }
     Ok((out, off as u64))
 }
 
-fn write_index(idx_path: &Path, index: &HashMap<Addr, SegLoc>, seg: u32) -> Result<(), FsError> {
-    let mut map: HashMap<Addr, (u64, u32)> = HashMap::new();
-    for (a, l) in index {
-        if l.seg == seg {
-            map.insert(a.clone(), (l.offset, l.len));
-        }
-    }
+fn write_index_map(idx_path: &Path, map: &HashMap<Addr, (u64, u32)>) -> Result<(), FsError> {
     let tmp = idx_path.with_extension("tmp");
     std::fs::write(&tmp, serde_json::to_vec(&map).unwrap_or_default())?;
     std::fs::rename(&tmp, idx_path)?;

@@ -12,6 +12,10 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+/// The chunk-fetch signature the pack builder takes (the store's RAM-tier
+/// return type, aliased for clippy's type-complexity lint).
+type ChunkResult = Result<std::sync::Arc<[u8]>, FsError>;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EntryManifest {
     pub path: String,
@@ -71,7 +75,7 @@ impl Pack {
     pub fn ensure_for(
         root: &Path,
         manifest: &LayerManifest,
-        get_chunk: &dyn Fn(&Addr) -> Result<Vec<u8>, FsError>,
+        get_chunk: &dyn Fn(&Addr) -> ChunkResult,
     ) -> Result<Pack, FsError> {
         let pack_path = root.join("pack").join(format!("{}.pack", manifest.layer.0));
         let idx_path = root.join("pack").join(format!("{}.idx.json", manifest.layer.0));
@@ -99,7 +103,7 @@ impl Pack {
                     }
                 }
                 f.write_all(&blob)?;
-                f.sync_all().ok();
+                f.sync_data().ok();
             }
             std::fs::rename(&tmp, &pack_path)?;
             let itmp = idx_path.with_extension(format!("tmp-{}", std::process::id()));
