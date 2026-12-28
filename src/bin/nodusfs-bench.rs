@@ -26,6 +26,11 @@ use std::time::Instant;
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let quick = args.iter().any(|a| a == "--quick");
+    let posix_dir = args
+        .iter()
+        .position(|a| a == "--posix-dir")
+        .and_then(|i| args.get(i + 1))
+        .map(PathBuf::from);
     let out_path = args
         .iter()
         .position(|a| a == "--out")
@@ -66,6 +71,12 @@ fn main() {
 
     // ---- baselines first -------------------------------------------------
     report["baselines"] = json!({});
+    if let Some(pd) = &posix_dir {
+        // The portable row set against an arbitrary mounted POSIX path —
+        // the JuiceFS comparison row's harness (the mini mounts JuiceFS
+        // with a SQLite backend and passes the mount point here).
+        run_posix_dir_baselines(&mut report, pd, &tree, &big, &scale);
+    }
     run_apfs_baselines(&mut report, &work, &tree, &big, &scale);
     run_ramdisk_baselines(&mut report, &work, &tree, &scale);
     run_git_baselines(&mut report, &work, &tree, &big, &scale);
@@ -277,6 +288,72 @@ fn sh(cmd: &str, args: &[&str], cwd: &Path) -> bool {
 }
 
 // ---------------------------------------------------------------- baselines
+
+/// The SAME workload rows against any mounted POSIX filesystem (JuiceFS,
+/// NFS, btrfs, whatever the lane provides). Runs after copying the fixture
+/// onto the target so the row measures the target FS, not the fixture's
+/// source device.
+fn run_posix_dir_baselines(report: &mut Value, root: &Path, tree: &Path, big: &Path, scale: &Scale) {
+    let b = report["baselines"].as_object_mut().unwrap();
+    let local_tree = root.join("nodusfs-bench-tree");
+    let _ = std::fs::remove_dir_all(&local_tree);
+    let copy_t = time_ns(|| {
+        let _ = Command::new("cp").args(["-R", &tree.display().to_string(), &local_tree.display().to_string()]).output();
+    });
+    let mut read_times = Vec::new();
+    let ctx_files: Vec<PathBuf> = (0..10)
+        .map(|i| local_tree.join("context").join(format!("ctx-{i:02}.md")))
+        .collect();
+    for _ in 0..scale.w3_iters {
+        for f in &ctx_files {
+            let f = f.clone();
+            read_times.push(time_ns(|| {
+                let _ = std::fs::read(&f);
+            }));
+        }
+    }
+    let w4dir = root.join("nodusfs-bench-w4");
+    std::fs::create_dir_all(&w4dir).unwrap();
+    let mut write_times = Vec::new();
+    for i in 0..scale.w4_files {
+        let p = w4dir.join(format!("f{i:05}.md"));
+        let data = body_text(7000 + i as u64, 2048);
+        write_times.push(time_ns(|| {
+            let _ = std::fs::write(&p, &data);
+        }));
+    }
+    let mut append_times = Vec::new();
+    for i in 0..scale.w4_files {
+        let p = w4dir.join(format!("f{i:05}.md"));
+        let data = body_text(8000 + i as u64, 512);
+        append_times.push(time_ns(|| {
+            if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(&p) {
+                let _ = f.write_all(&data);
+            }
+        }));
+    }
+    let big_copy = {
+        let dst = root.join("nodusfs-bench-big");
+        let _ = std::fs::remove_dir_all(&dst);
+        time_ns(|| {
+            let _ = Command::new("cp").args(["-R", &big.display().to_string(), &dst.display().to_string()]).output();
+        })
+    };
+    let _ = std::fs::remove_dir_all(&w4dir);
+    let _ = std::fs::remove_dir_all(&local_tree);
+    let _ = std::fs::remove_dir_all(root.join("nodusfs-bench-big"));
+    b["posix_dir"] = json!({
+        "mount": root.display().to_string(),
+        "w1_tree_copy_p50_us": copy_t / 1000,
+        "w2_bigtree_copy_p50_us": big_copy / 1000,
+        "w3_context_read_p50_us": percentile(read_times.clone(), 0.5) / 1000,
+        "w3_context_read_p95_us": percentile(read_times, 0.95) / 1000,
+        "w4_write_ops_per_s": scale.w4_files as f64 / (write_times.iter().sum::<u64>() as f64 / 1e9),
+        "w4_append_ops_per_s": scale.w4_files as f64 / (append_times.iter().sum::<u64>() as f64 / 1e9),
+        "label": "measured",
+    });
+}
+
 
 fn run_apfs_baselines(report: &mut Value, work: &Path, tree: &Path, big: &Path, scale: &Scale) {
     let b = &mut report["baselines"];
@@ -666,6 +743,7 @@ fn run_nodusfs_phases(report: &mut Value, work: &Path, tree: &Path, big: &Path, 
     {
         let w5store = nodus_store(work, "w5-store", true, 256 * 1024 * 1024, false);
         let w5_base = w5store.seal_snapshot(tree).unwrap();
+        let logical_base = w5store.stats().logical_bytes;
         let disk_base = w5store.stats().disk_bytes;
         let mut logical = 0u64;
         for s in 0..scale.w5_sessions {
@@ -681,6 +759,7 @@ fn run_nodusfs_phases(report: &mut Value, work: &Path, tree: &Path, big: &Path, 
             let _ = view.commit();
         }
         let stats = w5store.stats();
+        let _logical_written = stats.logical_bytes - logical_base;
         let stored_written = stats.disk_bytes - disk_base;
         let objects_bytes = du_sk(&w5store.cfg.root.join("segments")) * 1024;
         let journal_bytes = du_sk(&w5store.cfg.root.join("journal")) * 1024;
@@ -777,6 +856,151 @@ fn run_nodusfs_phases(report: &mut Value, work: &Path, tree: &Path, big: &Path, 
             "rss_after_kb": after,
             "label": "measured",
         });
+    }
+
+    // ---- swarm communication rows (the FS as the crew's bus) --------------
+    {
+        // The swarm namespace: a shared prompt layer, then writers exchange
+        // dense payload blocks (codec-agnostic bytes with a shared prefix
+        // so artifact overlap is priced too).
+        let swarm_tree = work.join("swarm-seed");
+        std::fs::create_dir_all(swarm_tree.join("shared")).unwrap();
+        std::fs::write(swarm_tree.join("shared/prompt.md"), body_text(777, 8192)).unwrap();
+        let seed_layer = main.seal_snapshot(&swarm_tree).unwrap();
+        main.swarm_commit("bench-crew", (*main.manifest_for(&seed_layer).unwrap()).clone(), None).unwrap();
+
+        let msg = |i: u64, writer: u64| -> Vec<u8> {
+            let mut v = body_text(60000 + writer, 8192); // shared 8 KiB prefix per writer
+            v.extend_from_slice(&body_text(70000 + i * 100 + writer, 8192));
+            v
+        };
+
+        // S1: bus round-trip — writer publishes, reader wakes on the bus
+        // and reads at the new head. Measured per message.
+        {
+            let mut writer = main.swarm_open("bench-crew").unwrap();
+            let reader = main.swarm_open("bench-crew").unwrap();
+            let mut rounds = Vec::new();
+            for i in 0..100 {
+                let gen = main.swarm_generation();
+                let data = msg(i, 1);
+                let t = time_ns(|| {
+                    writer.write(&format!("bus/msg-{i:03}.bin"), &data).unwrap();
+                    writer.commit_to_swarm().unwrap();
+                    let g = reader.swarm_wait(gen, std::time::Duration::from_secs(5));
+                    assert!(g > gen, "bus must wake the reader");
+                    let head = main.swarm_head("bench-crew").unwrap().unwrap();
+                    let m = main.manifest_for(&head).unwrap();
+                    let path = m.entries.last().unwrap().path.clone();
+                    let _ = reader.read(&path).unwrap();
+                });
+                rounds.push(t);
+            }
+            // UDS baseline: same payload over a socketpair pingpong. A dedicated
+            // echo thread drains one side and echoes it back; a same-thread
+            // echo would self-deadlock (the write blocks on a full buffer that
+            // only the not-yet-run read drains).
+            let (sock_a, sock_b) = std::os::unix::net::UnixStream::pair().unwrap();
+            let echo_rx = sock_b.try_clone().unwrap();
+            let mut echo_tx = sock_b.try_clone().unwrap();
+            let echo = std::thread::spawn(move || {
+                use std::io::Read;
+                let mut r = std::io::BufReader::new(echo_rx);
+                let mut hdr = [0u8; 4];
+                loop {
+                    if r.read_exact(&mut hdr).is_err() {
+                        break;
+                    }
+                    let n = u32::from_le_bytes(hdr) as usize;
+                    let mut buf = vec![0u8; n];
+                    if r.read_exact(&mut buf).is_err() {
+                        break;
+                    }
+                    let _ = echo_tx.write_all(&(n as u32).to_le_bytes());
+                    let _ = echo_tx.write_all(&buf);
+                }
+            });
+            let payload = msg(0, 1);
+            let mut uds_times = Vec::new();
+            for _ in 0..100 {
+                let payload = payload.clone();
+                let mut w = sock_a.try_clone().unwrap();
+                let mut r = sock_a.try_clone().unwrap();
+                let t = time_ns(|| {
+                    use std::io::{Read, Write};
+                    let _ = w.write_all(&(payload.len() as u32).to_le_bytes());
+                    let _ = w.write_all(&payload);
+                    let _ = w.flush();
+                    let mut hdr = [0u8; 4];
+                    let _ = r.read_exact(&mut hdr);
+                    let n = u32::from_le_bytes(hdr) as usize;
+                    let mut buf = vec![0u8; n];
+                    let _ = r.read_exact(&mut buf);
+                });
+                uds_times.push(t);
+            }
+            drop(sock_a);
+            let _ = echo.join();
+            // Words-in-prompt arithmetic: the same payload re-sent as prompt
+            // text costs ~bytes/4 tokens per message, every turn.
+            let payload_tokens_est = payload.len() as f64 / 4.0;
+            b["swarm"] = json!({
+                "s1_bus_roundtrip_p50_us": percentile(rounds.clone(), 0.5) / 1000,
+                "s1_bus_roundtrip_p95_us": percentile(rounds, 0.95) / 1000,
+                "s1_uds_pingpong_p50_us": percentile(uds_times.clone(), 0.5) / 1000,
+                "s1_uds_pingpong_p95_us": percentile(uds_times, 0.95) / 1000,
+                "s2_tokens_per_message_fs_bus": 0,
+                "s2_tokens_per_message_words_in_prompt_est": payload_tokens_est,
+                "s2_labels": "tokens row: 0 is arithmetic (the payload never enters a prompt); the words-in-prompt row is estimated at 4 chars/token; the LLM-path latency baseline is the published ~2.5 s/turn orchestration median, not measured here",
+                "label": "measured",
+            });
+        }
+
+        // S3: concurrent-writer scaling on one namespace + S4 overlap dedup.
+        {
+            let mut scaling = serde_json::Map::new();
+            let mut last_stats = main.stats();
+            for n in [2usize, 4, 8, 16] {
+                let barrier = Arc::new(std::sync::Barrier::new(n));
+                let mut handles = Vec::new();
+                let t0 = Instant::now();
+                for w in 0..n {
+                    let main = main.clone();
+                    let barrier = barrier.clone();
+                    handles.push(std::thread::spawn(move || {
+                        let mut writer = main.swarm_open("bench-crew").unwrap();
+                        barrier.wait();
+                        for i in 0..25 {
+                            let data = msg(i, w as u64);
+                            let _ = &data;
+                            writer.write(&format!("w{w}/msg-{i:03}.bin"), &data).unwrap();
+                            writer.commit_to_swarm().unwrap();
+                        }
+                    }));
+                }
+                for h in handles {
+                    h.join().unwrap();
+                }
+                let wall = t0.elapsed().as_secs_f64();
+                let stats = main.stats();
+                let logical_now = stats.logical_bytes - last_stats.logical_bytes;
+                let stored_now = stats.disk_bytes - last_stats.disk_bytes;
+                last_stats = stats;
+                scaling.insert(format!("{n}"), json!({
+                    "writers": n,
+                    "messages_total": n * 25,
+                    "wall_s": wall,
+                    "msgs_per_s": (n * 25) as f64 / wall,
+                    "round_logical_bytes": logical_now,
+                    "round_stored_bytes": stored_now,
+                }));
+            }
+            b["swarm_scaling"] = json!({
+                "sweep": scaling,
+                "note": "each writer holds its own session; publishes rebase onto the moving head; message bodies share an 8 KiB prefix so cross-agent artifact overlap is priced in the dedup column",
+                "label": "measured",
+            });
+        }
     }
 
     // W8 journal overhead: the same W4 with the journal off vs on.

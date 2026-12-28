@@ -136,9 +136,32 @@ impl StoreConfig {
     }
 }
 
+/// v1 swarm extension (ADDITIVE — the v0 interface stays frozen): the
+/// swarm bus + blackboard operations. Agents communicate by committing to
+/// a namespace head and waking on the bus; they claim work atomically.
+pub trait SwarmView: AgentView {
+    /// Atomic work-claim: move `from` to `to` in the session's swarm
+    /// namespace head. `Ok(true)` = claimed (this agent owns it);
+    /// `Ok(false)` = someone else claimed it or the target name is taken.
+    /// Racing claims resolve serially in the store — the loser is told,
+    /// never duplicated.
+    fn try_claim(&mut self, from: &str, to: &str) -> Result<bool, FsError>;
+    /// The namespace this session was opened on (None for plain sessions).
+    fn swarm_ns(&self) -> Option<String>;
+    /// Block until the swarm's bus generation exceeds `after` (or timeout).
+    fn swarm_wait(&self, after: u64, timeout: std::time::Duration) -> u64;
+    /// Publish this session's overlay onto the namespace head — the FS
+    /// bus's send side. Rebases on conflict (the merge is against the
+    /// CURRENT head, so concurrent writers converge instead of failing);
+    /// every waiter wakes via the bus when the head moves.
+    fn commit_to_swarm(&mut self) -> Result<LayerId, FsError>;
+}
+
 /// The frozen v0 store facade.
 pub trait AgentFs: Send + Sync {
     fn open_session(&self, base: Option<LayerId>) -> Result<Box<dyn AgentView + Send>, FsError>;
+    /// Open a session on a swarm namespace's current head (the crew room).
+    fn swarm_open(&self, ns: &str) -> Result<Box<dyn SwarmView + Send>, FsError>;
     fn seal_snapshot(&self, root: &std::path::Path) -> Result<LayerId, FsError>;
     fn materialize(&self, layer: &LayerId, dest: &std::path::Path) -> Result<(), FsError>;
     fn stats(&self) -> StoreStats;

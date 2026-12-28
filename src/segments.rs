@@ -20,6 +20,10 @@
 use crate::{Addr, FsError};
 use std::collections::HashMap;
 use std::io::{Seek, SeekFrom, Write};
+
+/// The segment index: content address -> (offset in the segment, payload length),
+/// plus the segment's end offset when scanning a file.
+type FrameIndex = (HashMap<Addr, (u64, u32)>, u64);
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
@@ -110,10 +114,10 @@ impl SegmentStore {
             let off_in_buf = buf.len() as u64;
             buf.extend_from_slice(&(payload.len() as u32).to_le_bytes());
             let mut ab = [0u8; 32];
-            for (i, byte) in ab.iter_mut().enumerate() {
-                let b = u8::from_str_radix(addr.get(i * 2..i * 2 + 2).unwrap_or("00"), 16)
+            for (i, pair) in addr.as_bytes().chunks(2).enumerate() {
+                let hex = std::str::from_utf8(pair).unwrap_or("00");
+                ab[i] = u8::from_str_radix(hex, 16)
                     .map_err(|_| FsError::Corrupt(format!("bad addr {addr}")))?;
-                *byte = b;
             }
             buf.extend_from_slice(&ab);
             buf.extend_from_slice(payload);
@@ -212,15 +216,14 @@ impl SegmentStore {
         Ok(())
     }
 
-    /// Number of indexed chunks (the segment tests assert against it).
-    #[allow(dead_code)]
+    /// Chunk count (tests + the bench's store accounting).
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.index.len()
     }
 }
 
 /// Walk a segment's frames; returns (addr → (offset, len)), file end.
-type FrameIndex = (HashMap<Addr, (u64, u32)>, u64);
 fn scan_frames(path: &Path) -> Result<FrameIndex, FsError> {
     let mut out = HashMap::new();
     let raw = std::fs::read(path)?;

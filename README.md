@@ -48,8 +48,11 @@ operation receipted.**
   overlay — the replayable-sessions / second-brain seam.
 - **FS as a communication bus.** Sessions share layers and publish commits;
   the journal carries the receipt seq, so a swarm's work is auditable from
-  the filesystem itself. Swarm read/write paths (a `SwarmView`) are the v1
-  roadmap.
+  the filesystem itself. Swarm read/write paths ship in v1: a `SwarmView`
+  (`try_claim` / `swarm_ns` / `swarm_wait` / `commit_to_swarm`), swarm
+  namespaces with CAS heads, a condvar bus (zero polling), atomic-rename
+  work claiming — measured rows below and the design in
+  [docs/nodusfs.md](docs/nodusfs.md) §11.
 
 The frozen v0 interface is two traits, `AgentFs` and `AgentView`; consumers
 code against the traits, so the prototype can be swapped for the FUSE-backed
@@ -78,6 +81,9 @@ Machine-readable results: [bench/results/nodusfs.json](bench/results/nodusfs.jso
 | RAM tier | caps exactly at budget (unit-proven); hot-set hit rate 100% steady-state after one warm pass, 0% under cyclic sweeps (honest LRU worst case) | n/a (ours-only curve) | — | measured |
 | teardown | 10 ms/session (journal fsync) | — | — | measured |
 | provenance journal overhead | single-digit % of write throughput | — | — | measured |
+| swarm bus roundtrip (publish → wake → read, 16 KiB msg) | **13.9 ms p50** — durable (fsync before publish), content-addressed, rebased, journaled | raw UDS echo 49 µs (no durability, no versioning, no dedup) | the gap buys the FS semantics; the alternative words-in-prompt channel costs ~4,096 tokens *estimated* (4 chars/token) plus the published ~2.5 s/turn orchestration median | measured; tokens row arithmetic; words row estimated |
+| concurrent publish scaling (one namespace) | **91 → 126 msgs/s aggregate** at N=2 → 16 writers (fsync-bound saturation; per-writer rate falls, aggregate flat) | n/a (ours-only curve) | the store serializes head CAS by design | measured |
+| cross-agent dedup under the swarm (8 KiB shared prefix per writer) | **4.04×** (stored/logical, every N) | n/a (ours-only) | shared prefixes cost ~25% of their bytes once | measured |
 
 ### The honest loss history
 
@@ -122,11 +128,12 @@ did not need.
 ```sh
 git clone https://github.com/pvarshh/nodus-fs
 cd nodus-fs
-make verify   # the gate: clippy + tests (24 green at the extracted head)
+make verify   # the gate: clippy + tests (29 green at the v1 swarm head)
 make bench    # the quick head-to-head: boot, checkout-equivalent, context
               # reads, writes, appends, dedup, RAM-budget sweep, teardown,
-              # journal overhead — writes bench/results/nodusfs.json with
-              # honesty labels and the device's ambient-load snapshot
+              # journal overhead, swarm bus rows (S1-S3) — writes
+              # bench/results/nodusfs.json with honesty labels and the
+              # device's ambient-load snapshot
 ```
 
 As a library:
@@ -168,11 +175,14 @@ orchestrator worktrees, the memory substrate), and the honest limits.
 
 ## Roadmap
 
-- **v1 swarm primitives** — in flight on the monorepo's wave-B lane: a
-  `SwarmView` (sessions as swarm members sharing layers and publishing
-  commits), tail-only chunk edits for the append-heavy ledger shape, and
+- **v1 swarm primitives — shipped** (this repo): `SwarmView`
+  (`try_claim`/`swarm_ns`/`swarm_wait`/`commit_to_swarm`), swarm namespaces
+  with CAS heads and rebase-on-conflict, the condvar bus, atomic-rename
+  work claiming — measured rows above, design in
+  [docs/nodusfs.md](docs/nodusfs.md) §11 (including the KHBLK01/khipu
+  block carrier integration and the JuiceFS positioning). Remaining: the
   `--posix-dir` baselines for arbitrary mounted POSIX filesystems (JuiceFS,
-  NFS, btrfs).
+  NFS, btrfs) on the Linux lane.
 - **Linux-lane comparisons** — overlayfs, ZFS/btrfs snapshot/clone rows on
   the Factory Mac mini (the same harness runs there unmodified); the rows
   stay honest gaps until measured.

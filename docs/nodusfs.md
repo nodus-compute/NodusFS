@@ -260,13 +260,88 @@ lane)** rather than an invented number.
   measured across 8 sessions). CDC is a v1 candidate with its own bench.
 - Single-host scope: no cross-device dedup, no replication.
 
-## 11. Wave sequencing (this document freezes steps 1–4)
+## 11. Swarm — the filesystem as the crew's bus (v1, additive)
+
+The brief: NodusFS is designed **for agent swarms and their communication
+with each other**. v1 ships that as an additive extension — the frozen v0
+interface is untouched, and every swarm primitive composes with it:
+
+- **Swarm namespaces.** `swarms/<ns>/head` holds the namespace's current
+  layer id. A member session opens on the head (a COW session over the
+  shared layer) — every agent reads the shared prompt/artifacts without a
+  copy, and writes are its own overlay until published.
+- **Publish = CAS rebase.** `swarm_commit` is compare-and-swap on the head:
+  a publisher builds its manifest merged over the *current* head, then
+  swaps. A racing publisher rebases onto the new head and retries
+  (randomized backoff, 200 µs → 4 ms; bound 128 — generous enough that the
+  CAS loop is liveness-safe, since each round someone commits). No locks
+  held across user code; readers are never blocked.
+- **The bus.** A generation counter + condvar (`swarm_gen`/`swarm_cv`):
+  every publish bumps the generation and wakes every waiter. Readers block
+  on the condvar — zero polling, zero CPU while idle. Cross-process
+  readers go through the service's `swarm_wait` op on the same generation.
+- **Work claiming.** `swarm_claim(from, to)` is an atomic-rename claim:
+  racing claims resolve serially (the winner's rename publishes the claim
+  layer; the loser sees the head move and reports unclaimed). A claim is a
+  real commit — it is in the provenance journal like every other write.
+- **`SwarmView` trait** (v1, additive to the frozen v0 `AgentView`):
+  `try_claim`, `swarm_ns`, `swarm_wait`, `commit_to_swarm`. Agents code
+  against the trait, so the prototype and the Linux FUSE build stay
+  interchangeable.
+- **The journal is the communication ledger.** Every claim and publish
+  carries a journal record with the receipt seq — a swarm's work is
+  auditable from the filesystem itself, with no external coordination
+  store.
+
+### The bus as khipu carrier (KHBLK01)
+
+The bus is codec-agnostic — a message is bytes and lands as
+content-addressed chunks, so a swarm's shared prompt and artifact prefixes
+dedup across members by construction. The intended dense-payload carrier is
+the **KHBLK01** block layout from the khipu comms prototype (§khipu spec,
+now integrated): 64 KiB blocks with a 64-byte self-describing header whose
+payload SHA-256 **is** the content address — a block published to a swarm
+namespace verifies by hash on read without re-decoding, and the same
+dedup domain (identical payload bytes → identical chunk address) applies to
+messages and files alike. The khipu prototype's measured codec numbers carry
+over as the reason this integration is the default: **0.74 ms p50
+commit→verify→spine at 0 tokens**, spine sizes 336–1440 bits, canvas
+fidelity 0.582 vs words 0.337, and the words-in-prompt alternative measured
+at 1098–1755 tokens with reproduced parse corruption (2/2). The
+`dense/khipu+v1` UDS fallback kind is the degrade seam: when the FS service
+is unreachable, the bus falls back to a socket carrying the same block
+layout, not a new protocol.
+
+### Measured swarm rows (MacBook, ambient load 6.12 recorded)
+
+| row | NodusFS | baseline | note | label |
+|---|---|---|---|---|
+| bus roundtrip (publish → wake → read, 16 KiB message) | **13.9 ms p50** / 16.6 ms p95 | raw UDS socket echo **49 µs** p50 | the gap is the *product*: the FS commit is durable (fsync before publish), content-addressed, rebased, and journaled — a socket echo is none of those | measured |
+| tokens per message (16 KiB payload) | **0** (the payload never enters a prompt — arithmetic) | words-in-prompt ~4,096 tokens *estimated* at 4 chars/token; the published orchestration baseline is ~2.5 s/turn | the bus moves payload without spending prompt tokens | 0-token row: arithmetic; words row: estimated; 2.5 s: published |
+| concurrent publish scaling (one namespace) | **91 → 126 msgs/s aggregate** at N=2 → 16 writers | n/a (ours-only curve) | aggregate saturates at the fsync-bound commit rate (~8 ms/commit): per-writer throughput falls as N grows while the aggregate stays flat — the store serializes head CAS by design | measured |
+| cross-agent dedup under the swarm (8 KiB shared prefix per writer) | **4.04×** (stored/logical per round, every N) | n/a (ours-only) | message bodies that share a prefix cost ~25% of their bytes once | measured |
+
+### Positioning against distributed filesystems (the JuiceFS row)
+
+NodusFS is **local-first and single-host**; JuiceFS is a distributed FS
+over object storage built for training-data scale. These are different
+products and the comparison is a required row, not a dismissal: the same
+harness runs against a locally mounted JuiceFS (SQLite/local-disk backend,
+no cloud) through the `--posix-dir` baseline flag, on the Linux lane (the
+MacBook has no FUSE; the mini's queue owns the row alongside overlayfs and
+ZFS/btrfs clones). What we expect to win on agent-local shape — session
+boot, context reads, dedup, the bus itself (a namespace head and CAS
+publish are not a JuiceFS concept) — and what we expect to lose on
+distributed scale: cross-host mounts, metadata service, replication. The
+row lands measured, not assumed.
+
+## 12. Wave sequencing (this document freezes steps 1–4)
 
 1. ✅ Design + interface freeze (this doc).
 2. ✅ Bench harness + baselines measured **before** FS code lands.
-3. Prototype `nodusfs` crate (own workspace at repo root — deliberately
-   outside `engine/` so engine `Cargo.lock` and the router/quota-core proof
-   markers stay untouched; see the wave's device-split guardrails).
-4. Head-to-head runs + SCORECARD wiring (`bench/results/nodusfs.json` →
-   SCORECARD section via `bench/factory_bench/scorecard.py`).
+3. ✅ Prototype `nodusfs` crate — canonical public repo `pvarshh/nodus-fs`
+   (Apache-2.0), own workspace at repo root.
+4. ✅ Head-to-head runs + the v1 write path (segment packing + batching +
+   the zstd tune) + swarm v1 with measured rows S1–S3 (§12).
 5. Integration PR behind the trait (follow-up; not this wave).
+6. Linux lane: FUSE3 mount + JuiceFS/overlayfs/ZFS rows on the mini.

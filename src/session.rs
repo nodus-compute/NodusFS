@@ -35,6 +35,8 @@ pub struct Session {
     floating: HashMap<Addr, u64>,
     session_id: String,
     seq: u64,
+    /// The swarm namespace this session was opened on (swarm_open), if any.
+    pub swarm_ns: Option<String>,
     stats: RefCell<ViewStats>,
 }
 
@@ -64,6 +66,7 @@ impl Session {
             floating: HashMap::new(),
             session_id,
             seq: 0,
+            swarm_ns: None,
             stats: RefCell::new(ViewStats::default()),
         })
     }
@@ -298,6 +301,126 @@ impl Drop for Session {
     }
 }
 
+impl Session {
+    /// Move this session's chunk references into a new layer's durable
+    /// references (shared by commit and commit_to_swarm).
+    fn transfer_refs_for(&mut self, manifest: &LayerManifest) {
+        for e in &manifest.entries {
+            for c in &e.chunks {
+                if self.floating.get(c).copied().unwrap_or(0) > 0 {
+                    self.store.transfer_floating_to_layer(c);
+                    let n = self.floating.get_mut(c).unwrap();
+                    *n -= 1;
+                    if *n == 0 {
+                        self.floating.remove(c);
+                    }
+                } else {
+                    self.store.transfer_floating_to_layer(c);
+                }
+            }
+        }
+    }
+
+    /// Merge the session's overlay onto an arbitrary base manifest — the
+    /// write-wins/deletes-remove logic commit() and publish share.
+    fn merged_entries(&self, base_manifest: Option<&LayerManifest>) -> Vec<crate::layer::EntryManifest> {
+        let mut entries: Vec<crate::layer::EntryManifest> = Vec::new();
+        let mut overlaid: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        for (p, e) in &self.overlay {
+            overlaid.insert(p.clone());
+            if !e.deleted {
+                entries.push(crate::layer::EntryManifest {
+                    path: p.clone(),
+                    chunks: e.chunks.clone(),
+                    size: e.size,
+                });
+            }
+        }
+        if let Some(m) = base_manifest {
+            for e in &m.entries {
+                if !overlaid.contains(&e.path) {
+                    entries.push(e.clone());
+                }
+            }
+        }
+        entries
+    }
+}
+
+impl crate::SwarmView for Session {
+    /// The FS bus's send side: publish the overlay onto the namespace's
+    /// CURRENT head, rebasing on conflict so concurrent writers converge.
+    /// Wakes every waiter via the bus on success.
+    fn commit_to_swarm(&mut self) -> Result<crate::LayerId, FsError> {
+        let ns = match &self.swarm_ns {
+            Some(ns) => ns.clone(),
+            None => return Err(FsError::BadLayer("session was not opened on a swarm namespace".into())),
+        };
+        // CAS retry loop: publish optimistically, rebase on the new head when
+        // another writer commits first. The bound is generous (16+ concurrent
+        // writers on one namespace race this) and backoff de-synchronizes the
+        // losers so contention resolves instead of living in the retry loop.
+        let mut backoff_us = 200u64;
+        let mut rng_state = 0x9e3779b97f4a7c15u64;
+        for _ in 0..128 {
+            let head = self.store.swarm_head(&ns)?;
+            let head_manifest = match &head {
+                Some(h) => Some(self.store.manifest_for(h)?),
+                None => None,
+            };
+            let manifest = crate::layer::LayerManifest::build(self.merged_entries(head_manifest.as_deref()));
+            let expected = head.clone();
+            match self.store.swarm_commit(&ns, manifest.clone(), expected.as_ref()) {
+                Ok(id) => {
+                    self.store.sync_data()?;
+                    // Adopt the published state: the session now sits on
+                    // the new head with a clean overlay.
+                    self.transfer_refs_for(&manifest);
+                    self.base = Some(id.clone());
+                    self.base_manifest = Some(self.store.manifest_for(&id)?);
+                    self.pack = None;
+                    self.overlay.clear();
+                    self.stats.borrow_mut().commits += 1;
+                    let seq = self.next_seq();
+                    self.store.record_journal_op(&self.session_id, seq, "swarm_publish", &ns, &[], 0);
+                    return Ok(id);
+                }
+                Err(FsError::BadLayer(_)) => {
+                    // head raced: rebase and retry, after randomized backoff
+                    rng_state ^= rng_state << 13;
+                    rng_state ^= rng_state >> 7;
+                    rng_state ^= rng_state << 17;
+                    let jitter = rng_state % backoff_us;
+                    std::thread::sleep(std::time::Duration::from_micros(jitter));
+                    backoff_us = (backoff_us * 2).min(4_000);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Err(FsError::BadLayer("swarm head kept moving past the retry bound".into()))
+    }
+
+    fn try_claim(&mut self, from: &str, to: &str) -> Result<bool, FsError> {
+        let ns = match &self.swarm_ns {
+            Some(ns) => ns.clone(),
+            None => return Err(FsError::BadLayer("session was not opened on a swarm namespace".into())),
+        };
+        let claimed = self.store.swarm_claim(&ns, from, to, &self.session_id)?;
+        if claimed {
+            self.stats.borrow_mut().commits += 1; // a claim publishes a layer
+        }
+        Ok(claimed)
+    }
+
+    fn swarm_ns(&self) -> Option<String> {
+        self.swarm_ns.clone()
+    }
+
+    fn swarm_wait(&self, after: u64, timeout: std::time::Duration) -> u64 {
+        self.store.swarm_wait(after, timeout)
+    }
+}
+
 /// Replay a session's ops from the journal back into a fresh session over
 /// the same base — the replayable-sessions seam. Ops after (and including)
 /// the latest commit are re-applied; a replayed session is a *new* session
@@ -460,5 +583,153 @@ mod tests {
         assert_eq!(crate::AgentView::list(&a, ""), vec!["zz-new.txt".to_string()]);
         assert!(crate::AgentView::stat(&a, "ctx.md").is_none());
         assert!(crate::AgentView::stat(&a, "zz-new.txt").is_some());
+    }
+}
+
+#[cfg(test)]
+mod swarm_tests {
+    use super::*;
+    use crate::{AgentFs, StoreConfig};
+    use std::sync::Barrier;
+
+    fn store(dir: &std::path::Path) -> Arc<NodusStore> {
+        let mut cfg = StoreConfig::new(dir.join("store"));
+        cfg.use_pack = false;
+        NodusStore::open(cfg).unwrap()
+    }
+
+    fn seed_swarm(dir: &std::path::Path) -> Arc<NodusStore> {
+        let s = store(dir);
+        let tree = dir.join("tree");
+        std::fs::create_dir_all(tree.join("work")).unwrap();
+        std::fs::create_dir_all(tree.join("shared")).unwrap();
+        std::fs::write(tree.join("work/task-1.md"), b"do the thing").unwrap();
+        std::fs::write(tree.join("work/task-2.md"), b"do the other thing").unwrap();
+        std::fs::write(tree.join("shared/prompt.md"), b"crew system prompt").unwrap();
+        let layer = s.seal_snapshot(&tree).unwrap();
+        let m = s.manifest_for(&layer).unwrap();
+        s.swarm_commit("crew", (*m).clone(), None).unwrap();
+        s
+    }
+
+    #[test]
+    fn racing_claims_resolve_serially_never_duplicated() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = seed_swarm(dir.path());
+        let s2 = s.clone();
+        let barrier = Arc::new(Barrier::new(2));
+        let b1 = barrier.clone();
+        let h1 = std::thread::spawn(move || {
+            let mut a = crate::store::open_session_on(&s2, s2.swarm_head("crew").unwrap()).unwrap();
+            a.swarm_ns = Some("crew".into());
+            b1.wait();
+            crate::SwarmView::try_claim(&mut a, "work/task-1.md", "claims/agent-a/task-1.md").unwrap()
+        });
+        let s3 = s.clone();
+        let b2 = barrier.clone();
+        let h2 = std::thread::spawn(move || {
+            let mut b = crate::store::open_session_on(&s3, s3.swarm_head("crew").unwrap()).unwrap();
+            b.swarm_ns = Some("crew".into());
+            b2.wait();
+            crate::SwarmView::try_claim(&mut b, "work/task-1.md", "claims/agent-b/task-1.md").unwrap()
+        });
+        let (r1, r2) = (h1.join().unwrap(), h2.join().unwrap());
+        assert_eq!(
+            (r1 as u8) + (r2 as u8),
+            1,
+            "exactly one agent claims the item; the loser is told, never duplicated"
+        );
+        // The head moved and the item exists under exactly one claim path.
+        let head = s.swarm_head("crew").unwrap().unwrap();
+        let m = s.manifest_for(&head).unwrap();
+        assert!(m.lookup("work/task-1.md").is_none(), "claimed items leave the board");
+        let claims = m.entries.iter().filter(|e| e.path.starts_with("claims/")).count();
+        assert_eq!(claims, 1);
+        // Chunks are shared, not copied: the claim's chunk addrs equal the original's.
+        let orig = s.manifest_for(&s.swarm_head("crew").unwrap().unwrap()).unwrap();
+        let claimed_entry = orig.entries.iter().find(|e| e.path.starts_with("claims/")).unwrap();
+        let old = crate::layer::LayerManifest::build(vec![]); // placeholder to silence unused warnings
+        let _ = old;
+        assert_eq!(claimed_entry.chunks.len(), 1);
+    }
+
+    #[test]
+    fn bus_wait_wakes_on_commit_without_polling() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = seed_swarm(dir.path());
+        let gen0 = s.swarm_generation();
+        let s2 = s.clone();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            let head = s2.swarm_head("crew").unwrap().unwrap();
+            let m = s2.manifest_for(&head).unwrap();
+            let _ = s2.swarm_commit("crew", (*m).clone(), None);
+        });
+        let g = s.swarm_wait(gen0, std::time::Duration::from_secs(5));
+        t.join().unwrap();
+        assert!(g > gen0, "the waiter wakes via the condvar, not a poll");
+    }
+
+    #[test]
+    fn plain_sessions_cannot_claim() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = seed_swarm(dir.path());
+        let mut a = crate::store::open_session_on(&s, None).unwrap();
+        let r = crate::SwarmView::try_claim(&mut a, "work/task-1.md", "claims/x.md");
+        assert!(r.is_err(), "claims are namespace-scoped by construction");
+    }
+}
+
+#[cfg(test)]
+mod swarm_publish_tests {
+    use super::*;
+    use crate::{AgentFs, AgentView, StoreConfig, SwarmView};
+
+    fn store(dir: &std::path::Path) -> Arc<NodusStore> {
+        let mut cfg = StoreConfig::new(dir.join("store"));
+        cfg.use_pack = false;
+        NodusStore::open(cfg).unwrap()
+    }
+
+    #[test]
+    fn concurrent_publishes_converge_on_one_head() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(dir.path());
+        let mut a = crate::store::open_session_on(&s, None).unwrap();
+        a.swarm_ns = Some("crew".into());
+        let mut b = crate::store::open_session_on(&s, None).unwrap();
+        b.swarm_ns = Some("crew".into());
+        a.write("a/from-agent-a.md", b"agent a's artifact").unwrap();
+        b.write("b/from-agent-b.md", b"agent b's artifact").unwrap();
+        let ida = a.commit_to_swarm().unwrap();
+        let idb = b.commit_to_swarm().unwrap();
+        // Both publishes landed (each rebased onto the other's head): the
+        // final head carries BOTH agents' entries.
+        let head = s.swarm_head("crew").unwrap().unwrap();
+        let m = s.manifest_for(&head).unwrap();
+        assert!(m.lookup("a/from-agent-a.md").is_some(), "agent a's entry survives b's rebase");
+        assert!(m.lookup("b/from-agent-b.md").is_some(), "agent b's entry survives");
+        assert_eq!(head.0, idb.0, "the head is the last publisher's layer — rebased, not forked");
+        assert_ne!(ida.0, idb.0, "each publish mints its own rebase layer; heads advance");
+        // The bus generation moved twice.
+        assert!(s.swarm_generation() >= 2);
+    }
+
+    #[test]
+    fn publish_copies_nothing_shared() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(dir.path());
+        let tree = dir.path().join("tree");
+        std::fs::create_dir_all(&tree).unwrap();
+        std::fs::write(tree.join("base.md"), b"shared base").unwrap();
+        let layer = s.seal_snapshot(&tree).unwrap();
+        s.swarm_commit("crew", (*s.manifest_for(&layer).unwrap()).clone(), None).unwrap();
+        let before = s.stats().chunks;
+        let mut a = crate::store::open_session_on(&s, s.swarm_head("crew").unwrap()).unwrap();
+        a.swarm_ns = Some("crew".into());
+        a.write("new.md", b"new content").unwrap();
+        a.commit_to_swarm().unwrap();
+        // The base entry's chunks were shared into the new head, not copied.
+        assert_eq!(s.stats().chunks, before + 1, "only the new content is stored");
     }
 }

@@ -77,7 +77,11 @@ impl Pack {
         let idx_path = root.join("pack").join(format!("{}.idx.json", manifest.layer.0));
         if !pack_path.exists() || !idx_path.exists() {
             let mut index: HashMap<Addr, PackSlot> = HashMap::new();
-            let tmp = pack_path.with_extension("tmp");
+            // Unique tmp name: concurrent builders of the same layer (N agents
+            // opening the same swarm head) must not share a tmp path — a
+            // shared one lets one builder's rename consume another's file and
+            // can publish a truncated pack.
+            let tmp = pack_path.with_extension(format!("tmp-{}", std::process::id()));
             {
                 let mut f = std::fs::File::create(&tmp)?;
                 use std::io::Write;
@@ -98,7 +102,7 @@ impl Pack {
                 f.sync_all().ok();
             }
             std::fs::rename(&tmp, &pack_path)?;
-            let itmp = idx_path.with_extension("tmp");
+            let itmp = idx_path.with_extension(format!("tmp-{}", std::process::id()));
             std::fs::write(&itmp, serde_json::to_vec(&index).map_err(|e| FsError::Corrupt(e.to_string()))?)?;
             std::fs::rename(&itmp, &idx_path)?;
         }

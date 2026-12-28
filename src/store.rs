@@ -102,6 +102,17 @@ pub(crate) struct Refs {
 
 pub struct NodusStore {
     pub cfg: StoreConfig,
+    /// The swarm communication bus: a generation counter bumped on every
+    /// swarm-head commit; readers wait on the condvar instead of polling
+    /// (the no-busy-wait rule at swarm scale). Cross-process readers go
+    /// through the service's `swarm_wait` op on the same generation.
+    swarm_gen: Mutex<u64>,
+    swarm_cv: std::sync::Condvar,
+    /// Serializes swarm-head CAS: read-modify-write of `swarms/<ns>/head`.
+    swarm_lock: Mutex<()>,
+    /// Serializes pack builds: concurrent swarm_open calls on the same head
+    /// must not each build (or race) the same layer's pack.
+    pack_build: Mutex<()>,
     ram: Mutex<RamTier>,
     pub(crate) refs: Mutex<Refs>,
     pub(crate) layers: Mutex<HashMap<String, Arc<LayerManifest>>>,
@@ -130,6 +141,10 @@ impl NodusStore {
         let segments = crate::segments::SegmentStore::open(&cfg.root.join("segments"))?;
         Ok(Arc::new(NodusStore {
             cfg,
+            swarm_gen: Mutex::new(0),
+            swarm_cv: std::sync::Condvar::new(),
+            swarm_lock: Mutex::new(()),
+            pack_build: Mutex::new(()),
             ram: Mutex::new(RamTier::new(budget)),
             refs: Mutex::new(Refs::default()),
             layers: Mutex::new(HashMap::new()),
@@ -270,7 +285,7 @@ impl NodusStore {
         self.layers.lock().unwrap().insert(m.layer.0.clone(), m);
     }
 
-    pub(crate) fn manifest_for(&self, id: &LayerId) -> Result<Arc<LayerManifest>, FsError> {
+    pub fn manifest_for(&self, id: &LayerId) -> Result<Arc<LayerManifest>, FsError> {
         if let Some(m) = self.layers.lock().unwrap().get(&id.0).cloned() {
             return Ok(m);
         }
@@ -357,10 +372,157 @@ impl NodusStore {
         if let Some(p) = self.pack_cache.lock().unwrap().get(&m.layer.0) {
             return Ok(Some(p.clone()));
         }
+        // Serialize the build: N sessions opening the same new head build the
+        // pack once, then hit the cache. Without the lock, concurrent builders
+        // race the pack/idx tmp files (the ENOENT loser aborts its open).
+        let _guard = self.pack_build.lock().unwrap();
+        if let Some(p) = self.pack_cache.lock().unwrap().get(&m.layer.0) {
+            return Ok(Some(p.clone()));
+        }
         let store_get = |a: &Addr| self.get_chunk(a);
         let pack = Arc::new(crate::layer::Pack::ensure_for(&self.cfg.root, m, &store_get)?);
         self.pack_cache.lock().unwrap().insert(m.layer.0.clone(), pack.clone());
         Ok(Some(pack))
+    }
+
+    // ---- swarm namespace primitives (v1, additive) ---------------------------
+
+    fn swarm_ns_path(&self, ns: &str) -> PathBuf {
+        let safe: String = ns.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+        self.cfg.root.join("swarms").join(safe)
+    }
+
+    /// The swarm's current layer — the head every crew session opens on.
+    pub fn swarm_head(&self, ns: &str) -> Result<Option<LayerId>, FsError> {
+        let p = self.swarm_ns_path(ns).join("head");
+        match std::fs::read_to_string(&p) {
+            Ok(s) => {
+                let id = s.trim().to_string();
+                if id.is_empty() {
+                    Ok(None)
+                } else {
+                    Ok(Some(LayerId(id)))
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(FsError::Io(e)),
+        }
+    }
+
+    /// Publish a manifest as the swarm namespace's new head (compare-and-
+    /// swap when `expect` is given). Atomic under the swarm lock; bumps the
+    /// bus generation and wakes every in-process waiter. Returns the new
+    /// head id (manifests dedup: republishing an identical tree is a no-op
+    /// that still notifies — content, not identity, is the swarm's truth).
+    pub fn swarm_commit(
+        &self,
+        ns: &str,
+        manifest: crate::layer::LayerManifest,
+        expect: Option<&LayerId>,
+    ) -> Result<LayerId, FsError> {
+        let _guard = self.swarm_lock.lock().unwrap();
+        let current = self.swarm_head(ns)?;
+        if let (Some(e), Some(c)) = (expect, &current) {
+            if e != c {
+                return Err(FsError::BadLayer(format!(
+                    "swarm head moved: expected {e}, at {c}"
+                )));
+            }
+        }
+        let id = manifest.layer.clone();
+        let mpath = self.cfg.root.join("layers").join(format!("{}.json", id.0));
+        if !mpath.exists() {
+            self.sync_data()?;
+            let tmp = mpath.with_extension("tmp");
+            std::fs::write(&tmp, serde_json::to_vec(&manifest).unwrap())?;
+            std::fs::rename(&tmp, &mpath)?;
+        }
+        self.add_layer_to_cache(Arc::new(manifest));
+        let dir = self.swarm_ns_path(ns);
+        std::fs::create_dir_all(&dir)?;
+        let head = dir.join("head");
+        let tmp = head.with_extension("tmp");
+        std::fs::write(&tmp, format!("{}\n", id.0))?;
+        std::fs::rename(&tmp, &head)?;
+        // Bus wake: every waiter sees the new generation without polling.
+        let mut gen = self.swarm_gen.lock().unwrap();
+        *gen += 1;
+        self.swarm_cv.notify_all();
+        if let Some(j) = &self.journal {
+            j.record(serde_json::json!({
+                "ts": now_ms(), "session": "swarm", "seq": 0, "op": "swarm_commit",
+                "path": ns, "layer": id.0, "bytes": 0,
+            }));
+        }
+        Ok(id)
+    }
+
+    /// Block until the swarm generation exceeds `after` (or the timeout
+    /// elapses). The reader's wait-notify arm of the FS bus.
+    pub fn swarm_wait(&self, after: u64, timeout: std::time::Duration) -> u64 {
+        let g = self.swarm_gen.lock().unwrap();
+        if *g > after {
+            return *g;
+        }
+        let (g, _t) = self.swarm_cv.wait_timeout_while(g, timeout, |g| *g <= after).unwrap();
+        *g
+    }
+
+    pub fn swarm_generation(&self) -> u64 {
+        *self.swarm_gen.lock().unwrap()
+    }
+
+    /// The atomic work-claim (the blackboard pattern, native): move `from`
+    /// to `to` in the namespace's head layer, CAS against the head. Two
+    /// agents racing on one item resolve serially; the loser sees the item
+    /// gone and gets `false`. Chunks are shared, not copied.
+    pub fn swarm_claim(
+        &self,
+        ns: &str,
+        from: &str,
+        to: &str,
+        claimer: &str,
+    ) -> Result<bool, FsError> {
+        for _ in 0..8 {
+            let head = match self.swarm_head(ns)? {
+                Some(h) => h,
+                None => return Ok(false),
+            };
+            let m = self.manifest_for(&head)?;
+            let src = match m.lookup(from) {
+                Some(e) => e.clone(),
+                None => return Ok(false), // someone else claimed it first
+            };
+            if m.lookup(to).is_some() {
+                return Ok(false); // target name taken
+            }
+            let mut entries: Vec<crate::layer::EntryManifest> = m
+                .entries
+                .iter()
+                .filter(|e| e.path != from)
+                .cloned()
+                .collect();
+            entries.push(crate::layer::EntryManifest {
+                path: to.to_string(),
+                chunks: src.chunks.clone(),
+                size: src.size,
+            });
+            let new_manifest = crate::layer::LayerManifest::build(entries);
+            match self.swarm_commit(ns, new_manifest, Some(&head)) {
+                Ok(_) => {
+                    if let Some(j) = &self.journal {
+                        j.record(serde_json::json!({
+                            "ts": now_ms(), "session": claimer, "seq": 0, "op": "claim",
+                            "path": to, "from": from, "bytes": src.size,
+                        }));
+                    }
+                    return Ok(true);
+                }
+                Err(FsError::BadLayer(_)) => continue, // head raced: retry
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(false)
     }
 
     pub(crate) fn bump_pack_hit(&self) {
@@ -391,6 +553,13 @@ impl NodusStore {
 impl crate::AgentFs for Arc<NodusStore> {
     fn open_session(&self, base: Option<LayerId>) -> Result<Box<dyn crate::AgentView + Send>, FsError> {
         Ok(Box::new(open_session_on(self, base)?))
+    }
+
+    fn swarm_open(&self, ns: &str) -> Result<Box<dyn crate::SwarmView + Send>, FsError> {
+        let head = NodusStore::swarm_head(self, ns)?;
+        let mut s = open_session_on(self, head)?;
+        s.swarm_ns = Some(ns.to_string());
+        Ok(Box::new(s))
     }
 
     fn seal_snapshot(&self, root: &std::path::Path) -> Result<LayerId, FsError> {
@@ -491,6 +660,7 @@ mod tests {
 mod lru_tests {
     use super::*;
     use crate::{AgentFs, AgentView, StoreConfig};
+    
 
     /// The W6 pattern at unit scale: a working set bigger than the budget,
     /// read round-robin; the LRU must hold exactly `budget` bytes and the

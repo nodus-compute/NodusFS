@@ -80,6 +80,49 @@ impl NodusFsServer {
 
     fn dispatch(self: &Arc<Self>, op: &str, req: &serde_json::Value) -> serde_json::Value {
         match op {
+            "swarm_open" => {
+                let ns = req.get("ns").and_then(|v| v.as_str()).unwrap_or("");
+                let head = crate::store::NodusStore::swarm_head(&self.store, ns).ok().flatten();
+                match open_session_on(&self.store, head) {
+                    Ok(mut s) => {
+                        s.swarm_ns = if ns.is_empty() { None } else { Some(ns.to_string()) };
+                        let sid = self.next.fetch_add(1, Ordering::Relaxed);
+                        let journal_id = s.session_id().to_string();
+                        self.sessions.lock().unwrap().insert(sid, s);
+                        json!({"ok": true, "session": sid, "journal_id": journal_id})
+                    }
+                    Err(e) => json!({"ok": false, "error": e.to_string()}),
+                }
+            }
+            "try_claim" => {
+                let sid = req.get("session").and_then(|v| v.as_u64()).unwrap_or(0);
+                let from = req.get("from").and_then(|v| v.as_str()).unwrap_or("");
+                let to = req.get("to").and_then(|v| v.as_str()).unwrap_or("");
+                let mut sessions = self.sessions.lock().unwrap();
+                match sessions.get_mut(&sid) {
+                    Some(s) => match crate::SwarmView::try_claim(s, from, to) {
+                        Ok(claimed) => json!({"ok": true, "claimed": claimed}),
+                        Err(e) => json!({"ok": false, "error": e.to_string()}),
+                    },
+                    None => json!({"ok": false, "error": "unknown session"}),
+                }
+            }
+            "commit_to_swarm" => {
+                let sid = req.get("session").and_then(|v| v.as_u64()).unwrap_or(0);
+                let mut sessions = self.sessions.lock().unwrap();
+                match sessions.get_mut(&sid) {
+                    Some(s) => match crate::SwarmView::commit_to_swarm(s) {
+                        Ok(id) => json!({"ok": true, "layer": id.0}),
+                        Err(e) => json!({"ok": false, "error": e.to_string()}),
+                    },
+                    None => json!({"ok": false, "error": "unknown session"}),
+                }
+            }
+            "swarm_wait" => {
+                let after = req.get("after").and_then(|v| v.as_u64()).unwrap_or(0);
+                let ms = req.get("timeout_ms").and_then(|v| v.as_u64()).unwrap_or(5000);
+                json!({"ok": true, "generation": self.store.swarm_wait(after, std::time::Duration::from_millis(ms))})
+            }
             "seal" => {
                 let root = req.get("root").and_then(|v| v.as_str()).unwrap_or("");
                 match self.store.seal_snapshot(Path::new(root)) {
