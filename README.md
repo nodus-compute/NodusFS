@@ -62,6 +62,37 @@ sidecar seam shape as the Nodus Factory engine, plus a thin Rust client.
 
 ## Measured numbers
 
+All charts below are measured, same-window A/B runs on the device of record (Apple silicon MacBook Pro). Honesty labels travel with every number; the Linux lane (ext4, overlayfs, JuiceFS in a VM) is measured separately, labeled per machine, and never merged into the MacBook Pro rows.
+
+![Measured, same-window A/B on the device of record. Boot p50 vs materialization, log scale: NodusFS vs APFS, tmpfs, git worktree, git clone, cp -c, cp -R; hollow dots mark the Linux lane, labeled and never merged.](docs/assets/hero-boot-vs-materialization.svg)
+
+*Wins both axes: 3.5x faster to boot than tmpfs and 10,883x faster than git worktree add; materializes 1.65x faster than `cp -c`.*
+
+![Measured, same-window A/B on the device of record. Context read p50: NodusFS vs APFS and tmpfs.](docs/assets/context-read-latency.svg)
+
+*Context reads: 0.46 µs p50, 13.4x faster than tmpfs and 18.5x faster than APFS.*
+
+![Measured, same-window A/B on the device of record. Nine measured workload ratios vs the best measured baseline per row; losses plot left of parity in gray.](docs/assets/speedup-ratio-strip.svg)
+
+*Five of nine measured ratios favor NodusFS; raw sequential write, growing-file ingest, small writes, and session uptime plot as losses in gray and stay visible.*
+
+![Measured, same-window A/B on the device of record. Bus roundtrip p50 and p95: NodusFS vs a socketpair.](docs/assets/bus-roundtrip.svg)
+
+*The bus roundtrip is the honest cost: p50 6,717 µs vs 36 µs for a socketpair, p95 8,479 µs vs 85 µs.*
+
+![Measured on the device of record, two campaigns. Publish throughput vs session count N.](docs/assets/publish-scaling.svg)
+
+*Publish throughput stays nearly flat from N=2 to N=16: 143.6 to 207.8 msgs/s recorded, 178.5 to 195.5 msgs/s in the refreshed campaign.*
+
+![Measured on the device of record. Bytes on disk for the same tree: NodusFS content-addressed store vs APFS du.](docs/assets/dedup-bytes.svg)
+
+*The content-addressed store holds the same tree in 860,360 bytes where APFS reports 6,553,600: 7.6x less.*
+
+![Measured on the device of record. Core workloads across three RAM tiers.](docs/assets/ram-tier-sweep.svg)
+
+*Measured medians across three memory tiers.*
+
+
 Every number carries its honesty label: **measured** (this suite, this
 device), **replayed** (counterfactual from measured inputs), **published**
 (external, sourced), **estimated** (assumption, stated), **arithmetic**
