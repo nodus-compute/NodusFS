@@ -63,35 +63,44 @@ sidecar seam shape as the Nodus Factory engine, plus a thin Rust client.
 
 ## Measured numbers
 
-All charts below are measured, same-window A/B runs on the device of record (Apple silicon MacBook Pro). Honesty labels travel with every number; the Linux lane (ext4, overlayfs, JuiceFS in a VM) is measured separately, labeled per machine, and never merged into the MacBook Pro rows.
+Charts from the committed receipts, plotted directly: the device of record
+is the MacBook Pro (arm64, Apple M5, 10 cores, 16 GB); the Linux-lane and
+smolvm rows are measured in VMs on the Factory Mac mini and labeled per
+machine, never merged into the MacBook Pro rows. Nothing unmeasured is
+plotted as a point; pending baselines are named in the captions, not drawn.
 
-![Measured, same-window A/B on the device of record. Boot p50 vs materialization, log scale: NodusFS vs APFS, tmpfs, git worktree, git clone, cp -c, cp -R; hollow dots mark the Linux lane, labeled and never merged.](docs/assets/hero-boot-vs-materialization.svg)
+![Measured. Device of record: MacBook Pro. Session boot (log) vs checkout-equivalent materialization (log): NodusFS is the blue point in the fast corner, every measured baseline is gray, and the ext4, overlayfs, JuiceFS, and smolvm rows are VM lanes on the Factory Mac mini, labeled per machine. Boot is the op that opens a session: COW view open, the checkout op for the git and cp rows, open plus stat for plain filesystems.](docs/assets/hero-boot-vs-materialization.svg)
 
-*Wins both axes: 3.5x faster to boot than tmpfs and 10,883x faster than git worktree add; materializes 1.65x faster than `cp -c`.*
+*Wins both axes at the refreshed eval window: 3.47x faster to open a session than tmpfs, 10,883x faster than git worktree add, and 1.65x faster to materialize than `cp -c`; on the colima lane's own pair, JuiceFS 1.4.2 is 48x slower to materialize and 18x slower to boot.*
 
-![Measured, same-window A/B on the device of record. Context read p50: NodusFS vs APFS and tmpfs.](docs/assets/context-read-latency.svg)
+![Measured. Device of record: MacBook Pro; the ext4, overlayfs, and JuiceFS rows are the Mac mini's colima lane, labeled per machine. Context read p50, log scale.](docs/assets/context-read-latency.svg)
 
-*Context reads: 0.46 µs p50, 13.4x faster than tmpfs and 18.5x faster than APFS.*
+*Context reads: 460 ns p50 at the refreshed window, 13.5x faster than tmpfs and 18.5x faster than APFS; the colima lane's own pair reads 3.44x over ext4 and 204x over JuiceFS 1.4.2.*
 
-![Measured, same-window A/B on the device of record. Nine measured workload ratios vs the best measured baseline per row; losses plot left of parity in gray.](docs/assets/speedup-ratio-strip.svg)
+![Measured rows; ratios arithmetic. Eleven measured workload ratios, each against its best measured baseline on the device of record; losses plot left of parity in gray, and the Mac mini VM lanes' raw-disk rows are annotated.](docs/assets/speedup-ratio-strip.svg)
 
-*Five of nine measured ratios favor NodusFS; raw sequential write, growing-file ingest, small writes, and session uptime plot as losses in gray and stay visible.*
+*Six of eleven measured ratios favor NodusFS; the five honest losses stay visible in gray, led by raw 256 MiB sequential write: 0.256x APFS in the recorded window, 0.41x in the refreshed window, where the raw disks win too (ext4 0.054x, smolvm disk 0.031x, measured).*
 
-![Measured, same-window A/B on the device of record. Bus roundtrip p50 and p95: NodusFS vs a socketpair.](docs/assets/bus-roundtrip.svg)
+![Measured. Device of record: MacBook Pro. Bus roundtrip p50 and p95 against a raw UDS socket echo, log scale.](docs/assets/bus-roundtrip.svg)
 
-*The bus roundtrip is the honest cost: p50 6,717 µs vs 36 µs for a socketpair, p95 8,479 µs vs 85 µs.*
+*The bus roundtrip is the honest cost of durability: 6.72 ms p50 and 8.48 ms p95 against 36 µs and 85 µs for a raw socket echo; the gap is the product (durable, deduped, journaled, wake bus).*
 
-![Measured on the device of record, two campaigns. Publish throughput vs session count N.](docs/assets/publish-scaling.svg)
+![Measured points and per-writer rows; ratios arithmetic. The publish-path pass's same-window A/B: eight alternating baseline/optimized pairs on the device of record, medians of 8.](docs/assets/publish-scaling.svg)
 
-*Publish throughput stays nearly flat from N=2 to N=16: 143.6 to 207.8 msgs/s recorded, 178.5 to 195.5 msgs/s in the refreshed campaign.*
+*Past the flat curve: 3.30x at N=16 (208.6 to 687.9 msgs/s), N=8 3.05x, N=4 2.12x, N=2 honest parity (1.04x); per-writer publish p95 drops 186.0 to 30.7 ms (0.17x).*
 
-![Measured on the device of record. Bytes on disk for the same tree: NodusFS content-addressed store vs APFS du.](docs/assets/dedup-bytes.svg)
+![Measured. Device of record: MacBook Pro. Bytes on disk for the same 8-session tree: the content-addressed store against the du of 8 independent APFS trees, bars to scale.](docs/assets/dedup-bytes.svg)
 
-*The content-addressed store holds the same tree in 860,360 bytes where APFS reports 6,553,600: 7.6x less.*
+*The content-addressed store holds the same tree in 860 KB where 8 independent trees take 6.55 MB on disk: 7.62x fewer bytes; the recorded-run window measured the same shape at 4.45x by bytes (3.28 MB logical to 736 KB stored).*
 
-![Measured on the device of record. Core workloads across three RAM tiers.](docs/assets/ram-tier-sweep.svg)
+![Measured, ours-only by design. RAM-budget sweep on the device of record: hot-set hit rate and exact budget capping across three budgets.](docs/assets/ram-tier-sweep.svg)
 
-*Measured medians across three memory tiers.*
+*The RAM tier caps exactly at budget across the sweep; the 100-file hot set starts hitting at a 1 MiB budget (0% at 256 KiB, 75% at 1 MiB and 4 MiB), and the cyclic full-set sweep stays 0%: the honest LRU worst case.*
+
+Charts regenerate from the receipts: `node scripts/render-charts.mjs`
+(self-contained, no dependencies). Pending baselines: Archil and ZFS/btrfs
+snapshot rows have no measured receipts on any device yet, so they are
+named here and never plotted.
 
 
 Every number carries its honesty label: **measured** (this suite, this
@@ -332,12 +341,14 @@ journal, not from other processes' live sessions.
   mount.
 - A RAM disk still wins raw writes (~31-33k ops/s, measured) but is neither
   durable nor deduped; that trade is the point.
-- **overlayfs, ZFS/btrfs snapshots/clones, and other Linux-class baselines,
-  including JuiceFS, are REQUIREMENTS, not measurements, on this device** (no
-  FUSE, no Docker): the Factory Mac mini's queue owns those rows, and the
-  same `nodusfs-bench` harness runs there unmodified. Until they land,
-  cross-platform superiority claims stay scoped to this device's measured
-  set.
+- **The Linux-class rows are now measured where a VM lane could run them**:
+  ext4, overlayfs, and JuiceFS 1.4.2 (FUSE) in a colima VM on the Factory
+  Mac mini, plus smolvm branchable-disk and virtiofs host-mount rows, all
+  labeled per machine and never merged into the MacBook Pro rows. ZFS/btrfs
+  snapshots/clones, Archil, and native-device Linux runs remain
+  REQUIREMENTS, not measurements: no receipts on any device yet, so they
+  are named, never plotted. Cross-platform claims stay scoped to the
+  measured set.
 - Fixed-boundary chunking dedups worse than CDC on shifted-insert edits; the
   len/8 sub-chunk regime recovers the transcript/ledger shapes (the measured
   4.45×). CDC is a v1 candidate with its own bench.
@@ -537,9 +548,11 @@ monorepo's docs.
   move and never retries; per-namespace head registry + publish-lock
   sharding). The same-window A/B rows land in the publish-path pass
   section.
-- **Linux-lane comparisons**: overlayfs, ZFS/btrfs snapshot/clone rows, and
-  JuiceFS on the Factory Mac mini (the same harness runs there unmodified
-  via `--posix-dir` baselines); the rows stay honest gaps until measured.
+- **Linux-lane comparisons**: measured for ext4, overlayfs, and JuiceFS 1.4.2
+  (the colima VM lane) plus smolvm branchable-disk and virtiofs host-mount
+  rows on the Factory Mac mini (receipts: bench/results/linux-lane.json,
+  bench/results/smolvm-lane.json); ZFS/btrfs snapshot/clone rows and Archil
+  remain honest gaps until measured.
 - **CDC chunking**: content-defined chunking for shifted-insert edits, with
   its own bench.
 - **FUSE3 mount**: the Linux mount seam behind the same trait.
