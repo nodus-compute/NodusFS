@@ -160,6 +160,14 @@ impl SegmentStore {
         Ok(fresh)
     }
 
+    /// The open tail segment's file handle, for a caller that syncs it
+    /// without holding the segments lock: group commit dups the fd and
+    /// fdatasyncs it outside the lock so segment appends keep landing
+    /// while the sync runs. None when no segment is open (nothing to sync).
+    pub(crate) fn writer_file(&self) -> Option<&std::fs::File> {
+        self.writer.as_ref().map(|w| &w.file)
+    }
+
     /// Read one chunk's compressed payload.
     pub fn get(&mut self, addr: &Addr) -> Result<Option<Vec<u8>>, FsError> {
         let loc = match self.index.get(addr) {

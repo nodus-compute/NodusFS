@@ -1,7 +1,9 @@
 # NodusFS: a filesystem built for agent workloads
 
 **Status:** v0 design, interface FROZEN for the prototype. 2026-12-28, perf
-wave A of the Nodus Factory monorepo. Device of record: MacBook Pro (arm64,
+wave A of the Nodus Factory monorepo, followed the same day by the
+write-path pass (tail-only appends + group commit, same-window A/B
+receipts in the README). Device of record: MacBook Pro (arm64,
 10 cores, 16 GB) for the prototype + quick benches; the Factory Mac mini is the
 full-bench lane (queue-held tonight; no mini launches from this wave).
 
@@ -99,8 +101,10 @@ chunks (v0 leaves them for a `nodusfs-gc`; documented).
 pub trait AgentView {
     fn read(&self, path: &str) -> Result<Vec<u8>, FsError>;
     fn write(&mut self, path: &str, data: &[u8]) -> Result<WriteReceipt, FsError>;
-    /// Appends are the transcript/ledger shape; v0 = read+re-chunk+write
-    /// (dedup keeps unchanged chunks; a tail-only chunk edit is v1).
+    /// Appends are the transcript/ledger shape; the v1.1 write path is
+    /// tail-only: the shared prefix chunks stay intact and only the
+    /// appended bytes are chunked and stored (O(append), not O(file);
+    /// the rechunk path stays behind NODUSFS_APPEND_TAIL=0).
     fn append(&mut self, path: &str, data: &[u8]) -> Result<(), FsError>;
     fn delete(&mut self, path: &str) -> Result<(), FsError>;
     fn stat(&self, path: &str) -> Option<EntryStat>;
@@ -154,21 +158,42 @@ labels the UDS path separately.
   `(addr → offset,len)`; mmapped on open. Rebuilding a pack is idempotent,
   and the pack builder fetches chunks through the store (segments included).
 - Journal record (JSONL):
-  `{"ts":ms,"session":"s…","seq":n,"op":"open|write|delete|commit|drop","path":?,"chunks":[..],"bytes":n,"receipt_seq":?}`.
-  Torn tail = last line without `\n` → dropped on replay (same contract as
-  the relay receipt log).
+  `{"ts":ms,"session":"s…","seq":n,"op":"open|write|append|delete|commit|drop","path":?,"chunks":[..],"bytes":n,"receipt_seq":?}`.
+  An `append` record carries only the chunks the op ADDED (the tail-only
+  path never re-chunks the file, so the record is O(append) bytes, not
+  O(file)); replay extends the entry's chunk list in journal order the
+  same way the runtime does. Torn tail = last line without `\n` → dropped
+  on replay (same contract as the relay receipt log).
+- **Tail-only chunking (v1.1 appends).** An append keeps the entry's whole
+  existing chunk list intact and appends `chunk_bytes(data)` for the
+  appended bytes only: no read of the file, no re-chunk of the prefix, and
+  the overlay entry extends in place (no per-append clone of the chunk
+  list). The tradeoff is stated: chunking is no longer a pure function of
+  content alone. The same bytes reached by different op sequences
+  (write-all-at-once vs incrementally appended) may chunk differently, so
+  they can produce different (equally valid) layer ids; dedup within and
+  across identical op sequences is unchanged, and durability, reads, and
+  commits are unaffected. The pre-tail read+re-chunk+write path remains
+  available behind the `NODUSFS_APPEND_TAIL=0` measurement toggle.
 - Durability ordering: the segment store fdatasyncs **before** a commit's
   manifest is published and the journal records the commit; the journal
-  never references unwritten data. The per-segment index is written at
-  segment roll (from the writer's own frame list), not at every sync; the
-  open-path frame scan of the tail segment is the authority and recovers a
-  crash before the roll (the scan was already the tested no-index path,
-  and scanning the tail also makes uncommitted tail frames visible on
-  reopen instead of silently invisible). The manifest and swarm-head
-  publishes are atomic renames whose bytes ride the page cache, as they
-  always have: a power-loss window there is a documented known gap, and
-  the same-window A/B priced two added metadata fdatasyncs at ~8 ms per
-  publish, so the gap is stated rather than paid for on the hot path.
+  never references unwritten data. **Group commit (v1.1):** concurrent
+  publishers share that fdatasync: a writer joins with an epoch ticket
+  after its frames hit the segment, one leader syncs for the whole batch
+  (the leader dups the fd so segment appends keep landing during the
+  sync), and a ticket holder proceeds only once a completed sync covers
+  its ticket. A CAS retry after a head race re-publishes without a second
+  sync because a rebase adds no new frames. The per-segment index is
+  written at segment roll (from the writer's own frame list), not at
+  every sync; the open-path frame scan of the tail segment is the
+  authority and recovers a crash before the roll (the scan was already
+  the tested no-index path, and scanning the tail also makes uncommitted
+  tail frames visible on reopen instead of silently invisible). The
+  manifest and swarm-head publishes are atomic renames whose bytes ride
+  the page cache, as they always have: a power-loss window there is a
+  documented known gap, and the same-window A/B priced two added metadata
+  fdatasyncs at ~8 ms per publish, so the gap is stated rather than paid
+  for on the hot path.
 
 ## 6. Tiering policy (fill-RAM-with-cache, honestly priced)
 
@@ -218,6 +243,7 @@ label and the device's ambient-load snapshot (load avg, swap) at run time.
 | W2 | checkout-equivalent: materialize N files | wall for 2,000 files / ~12 MB | `git clone --shared`, `cp -c`, plain tree copy |
 | W3 | first-token context read: 20 hottest files, p50/p95 | µs | same file set on APFS (warm page cache) and RAM disk |
 | W4 | transcript shape: create+write 5,000 × ~2 KiB, then 5,000 appends | ops/s | APFS, RAM disk |
+| W4b | growing-file appends: ONE ledger file, N × 512 B appends (the O(append) vs O(file) regime split; the tail-only path's target shape) | ops/s | APFS (open+write per append) |
 | W5 | dedup: 8 concurrent sessions, controlled overlap of transcript bodies | logical bytes : stored bytes; disk usage vs 8 independent trees | APFS du of 8 tree copies |
 | W6 | RAM efficiency: budget sweep {32, 128, 512 MiB} over a fixed working set | hit rate per GB, RSS delta | n/a (ours-only; reported as a curve, no dishonest baseline) |
 | W7 | teardown: drop 8 sessions | wall + RSS returned | `rm -rf` of 8 tree copies on APFS |
@@ -248,8 +274,12 @@ lane)** rather than an invented number.
 - **Small-file writes: WON as of the v1 write path** (was the v0 loss row).
   Segment packing + per-write batching + the compression-level tune moved
   2 KiB-file writes from ~1.8-2.0k ops/s (v0) to **18.4k ops/s at zstd-3
-  (1.10× APFS) and 22.2k at zstd-1 (1.32× APFS)**; appends are at exact
-  APFS parity (~44.8k ops/s both). The remaining loss is to a RAM disk
+  (1.10× APFS) and 22.2k at zstd-1 (1.32× APFS)**; the Dec 28 write-path
+  pass then moved appends from exact APFS parity (~44.8k ops/s both, and
+  0.86× in the quiet window) to **114,182-126,084 ops/s = 1.86-1.97× APFS
+  same-run** with the tail-only path, and the growing-file lane from
+  945-1,119 ops/s (rechunk) to 55,947-82,147 ops/s (tail-only, median 69×
+  same-binary A/B). The remaining loss is to a RAM disk
   (~31-33k ops/s), which is neither durable nor deduped; that trade is
   the point. Async/background zstd was evaluated and declined: with the
   syscall cost gone, level 1 already clears parity, and a background
@@ -284,7 +314,10 @@ interface is untouched, and every swarm primitive composes with it:
   swaps. A racing publisher rebases onto the new head and retries
   (randomized backoff, 200 µs → 4 ms; bound 128, generous enough that the
   CAS loop is liveness-safe, since each round someone commits). No locks
-  held across user code; readers are never blocked.
+  held across user code; readers are never blocked. The durability point
+  is **group-committed**: concurrent publishers share one batched
+  fdatasync of the segment before any of them publishes, and the CAS
+  retry loop is sync-free because a rebase adds no new frames.
 - **The bus.** A generation counter + condvar (`swarm_gen`/`swarm_cv`):
   every publish bumps the generation and wakes every waiter. Readers block
   on the condvar: zero polling, zero CPU while idle. Cross-process
@@ -321,13 +354,13 @@ at 1098–1755 tokens with reproduced parse corruption (2/2). The
 is unreachable, the bus falls back to a socket carrying the same block
 layout, not a new protocol.
 
-### Measured swarm rows (MacBook, ambient load 6.12 recorded)
+### Measured swarm rows (MacBook, ambient load 6.12 recorded; write-path pass rows same-window ambient 3.1-4.8)
 
 | row | NodusFS | baseline | note | label |
 |---|---|---|---|---|
-| bus roundtrip (publish → wake → read, 16 KiB message) | **13.9 ms p50** / 16.6 ms p95 | raw UDS socket echo **49 µs** p50 | the gap is the *product*: the FS commit is durable (fsync before publish), content-addressed, rebased, and journaled; a socket echo is none of those | measured |
+| bus roundtrip (publish → wake → read, 16 KiB message) | **recorded 13.9 ms p50 / 16.6 p95 · fresh rerun 10.9 ms p50 · write-path pass 5.9-6.8 ms p50 = 0.45-0.62× same-window (median 0.51×)** | raw UDS socket echo **49 µs** p50 | the gap is the *product*: the FS commit is durable (one batched fdatasync before publish; group commit prices the sync once per batch), content-addressed, rebased, and journaled; a socket echo is none of those | measured |
 | tokens per message (16 KiB payload) | **0** (the payload never enters a prompt: arithmetic) | words-in-prompt ~4,096 tokens *estimated* at 4 chars/token; the published orchestration baseline is ~2.5 s/turn | the bus moves payload without spending prompt tokens | 0-token row: arithmetic; words row: estimated; 2.5 s: published |
-| concurrent publish scaling (one namespace) | **91 → 126 msgs/s aggregate** at N=2 → 16 writers | n/a (ours-only curve) | aggregate saturates at the fsync-bound commit rate (~8 ms/commit): per-writer throughput falls as N grows while the aggregate stays flat: the store serializes head CAS by design | measured |
+| concurrent publish scaling (one namespace) | **recorded 91 → 126 msgs/s aggregate at N=2 → 16 (fsync-bound) · write-path pass 227-238 msgs/s at N=16 = 1.23-1.37× same-window (median 1.32×); N=2 parity (median 1.01×), N=4 median 1.10×, N=8 median 1.19×** | n/a (ours-only curve) | no longer fsync-bound: the batched sync prices once per batch of concurrent publishers; the remaining N=16 cost is the head-contention CAS retry storm (rebase rebuild + backoff, the next lever); with two writers the sync chain prices at one sync per publish either way, so there is no batch to join | measured |
 | cross-agent dedup under the swarm (8 KiB shared prefix per writer) | **4.04×** (stored/logical per round, every N) | n/a (ours-only) | message bodies that share a prefix cost ~25% of their bytes once | measured |
 
 ### Positioning against distributed filesystems (the JuiceFS row)
@@ -352,5 +385,8 @@ row lands measured, not assumed.
    (Apache-2.0), own workspace at repo root.
 4. ✅ Head-to-head runs + the v1 write path (segment packing + batching +
    the zstd tune) + swarm v1 with measured rows S1-S3 (§11).
-5. Integration PR behind the trait (follow-up; not this wave).
-6. Linux lane: FUSE3 mount + JuiceFS/overlayfs/ZFS rows on the mini.
+5. ✅ Write-path pass (Dec 28, this repo): tail-only appends (W4b lane
+   added) + group commit for swarm publishes; same-window A/B receipts in
+   the README.
+6. Integration PR behind the trait (follow-up; not this wave).
+7. Linux lane: FUSE3 mount + JuiceFS/overlayfs/ZFS rows on the mini.
