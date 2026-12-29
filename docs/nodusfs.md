@@ -309,15 +309,29 @@ interface is untouched, and every swarm primitive composes with it:
   layer id. A member session opens on the head (a COW session over the
   shared layer): every agent reads the shared prompt/artifacts without a
   copy, and writes are its own overlay until published.
-- **Publish = CAS rebase.** `swarm_commit` is compare-and-swap on the head:
-  a publisher builds its manifest merged over the *current* head, then
-  swaps. A racing publisher rebases onto the new head and retries
-  (randomized backoff, 200 µs → 4 ms; bound 128, generous enough that the
-  CAS loop is liveness-safe, since each round someone commits). No locks
-  held across user code; readers are never blocked. The durability point
-  is **group-committed**: concurrent publishers share one batched
-  fdatasync of the segment before any of them publishes, and the CAS
-  retry loop is sync-free because a rebase adds no new frames.
+- **Publish = rebase against the current head.** A publisher's overlay is
+  merged against the namespace's CURRENT head inside the namespace's
+  publish critical section: one merge, one build, one head move. There is
+  no optimistic build and no CAS retry on the publish path, so a publisher
+  never races a head move (the measured Dec 28 shape: at N=16 the
+  per-writer publish interval was ~69 ms against ~6 ms solo, arithmetic
+  from the measured rows, and the delta was rebase rebuilds plus backoff
+  under head moves). The lock is never held across user code: the caller
+  collects its overlay ops before the call and adopts the published state
+  after it. The rebase still adds no new frames, so the durability point
+  stays the single pre-publish group sync, and the ordering contract
+  (segment sync before manifest publish) is unchanged. The head is served
+  from a per-namespace in-memory registry seeded from the head file (the
+  file stays the durable artifact, renamed on every publish; the registry
+  is authoritative within its process, the same single-writer-process
+  shape the bus generation uses), and each namespace owns its publish
+  lock, so independent sessions contend only when they touch the same
+  head. The CAS-with-expect path remains where failing on a head move is
+  the semantics: `swarm_commit(expect)` (claims, seeds) retries with
+  randomized backoff, 200 µs → 4 ms; bound 128. Both publish shapes stay
+  behind attribution toggles: `NODUSFS_PUBLISH_REBASE=0` restores the
+  optimistic build-then-CAS loop, `NODUSFS_HEAD_REGISTRY=0` restores the
+  global publish lock plus a head-file read per look.
 - **The bus.** A generation counter + condvar (`swarm_gen`/`swarm_cv`):
   every publish bumps the generation and wakes every waiter. Readers block
   on the condvar: zero polling, zero CPU while idle. Cross-process

@@ -179,13 +179,17 @@ not fsync (arithmetic from the measured rows above).
 ```sh
 git clone https://github.com/pvarshh/nodus-fs
 cd nodus-fs
-make verify   # the gate: clippy + tests (36 green at the write-path-pass head)
+make verify   # the gate: clippy + tests (38 green at the publish-path-pass head)
 make bench    # the quick head-to-head: boot, checkout-equivalent, context
               # reads, writes, appends (per-file and growing-file), dedup,
               # RAM-budget sweep, teardown, journal overhead, swarm bus
-              # roundtrip + publish scaling. Writes bench/results/nodusfs.json
-              # with honesty labels, the device's ambient-load snapshot, and
-              # the append-path / group-commit attribution labels
+              # roundtrip + publish scaling (with per-writer publish
+              # latency). Writes bench/results/nodusfs.json with honesty
+              # labels, the device's ambient-load snapshot, and the
+              # attribution labels for the append-path (NODUSFS_APPEND_TAIL),
+              # group-commit (NODUSFS_GROUP_COMMIT), head-registry
+              # (NODUSFS_HEAD_REGISTRY) and publish-rebase
+              # (NODUSFS_PUBLISH_REBASE) paths
 ```
 
 As a library:
@@ -234,8 +238,12 @@ monorepo's docs.
   (§11); the `SwarmView` implementation is in flight on the monorepo's
   wave-B lane and lands here.
 - **De-contenting the publish path**: group commit removed the fsync bind;
-  the measured remainder at N=16 is the head-contention CAS retry storm
-  (rebase rebuild + backoff), the next publish lever.
+  the publish-path pass then removed the head-contention CAS retry storm
+  itself (publish-scoped rebase: the merge against the current head runs
+  inside the publish critical section, so a publisher never races a head
+  move and never retries; per-namespace head registry + publish-lock
+  sharding). The same-window A/B rows land in the publish-path pass
+  section.
 - **Linux-lane comparisons**: overlayfs, ZFS/btrfs snapshot/clone rows, and
   JuiceFS on the Factory Mac mini (the same harness runs there unmodified
   via `--posix-dir` baselines); the rows stay honest gaps until measured.

@@ -654,6 +654,12 @@ fn run_nodusfs_phases(report: &mut Value, work: &Path, tree: &Path, big: &Path, 
     fn group_commit_label() -> bool {
         std::env::var("NODUSFS_GROUP_COMMIT").as_deref() != Ok("0")
     }
+    fn head_registry_label() -> bool {
+        std::env::var("NODUSFS_HEAD_REGISTRY").as_deref() != Ok("0")
+    }
+    fn publish_rebase_label() -> bool {
+        std::env::var("NODUSFS_PUBLISH_REBASE").as_deref() != Ok("0")
+    }
 
     // Setup: seal the fixture tree once (the "one clone" cost), untimed.
     let main = nodus_store(work, "main-store", true, 256 * 1024 * 1024, true);
@@ -1002,6 +1008,8 @@ fn run_nodusfs_phases(report: &mut Value, work: &Path, tree: &Path, big: &Path, 
                 "s1_uds_pingpong_p50_us": percentile(uds_times.clone(), 0.5) / 1000,
                 "s1_uds_pingpong_p95_us": percentile(uds_times, 0.95) / 1000,
                 "group_commit": group_commit_label(),
+                "head_registry": head_registry_label(),
+                "publish_rebase": publish_rebase_label(),
                 "s2_tokens_per_message_fs_bus": 0,
                 "s2_tokens_per_message_words_in_prompt_est": payload_tokens_est,
                 "s2_labels": "tokens row: 0 is arithmetic (the payload never enters a prompt); the words-in-prompt row is estimated at 4 chars/token; the LLM-path latency baseline is the published ~2.5 s/turn orchestration median, not measured here",
@@ -1015,20 +1023,30 @@ fn run_nodusfs_phases(report: &mut Value, work: &Path, tree: &Path, big: &Path, 
             let mut last_stats = main.stats();
             for n in [2usize, 4, 8, 16] {
                 let barrier = Arc::new(std::sync::Barrier::new(n));
+                // Per-writer publish interval: the headline metric. Each
+                // writer times its own write + commit_to_swarm op; the row
+                // reports the median across writers of each writer's median
+                // (and p95), so per-writer latency survives the aggregate.
+                let intervals: Arc<std::sync::Mutex<Vec<Vec<u64>>>> =
+                    Arc::new(std::sync::Mutex::new(Vec::new()));
                 let mut handles = Vec::new();
                 let t0 = Instant::now();
                 for w in 0..n {
                     let main = main.clone();
                     let barrier = barrier.clone();
+                    let intervals = intervals.clone();
                     handles.push(std::thread::spawn(move || {
                         let mut writer = main.swarm_open("bench-crew").unwrap();
                         barrier.wait();
+                        let mut mine = Vec::new();
                         for i in 0..25 {
                             let data = msg(i, w as u64);
-                            let _ = &data;
+                            let started = Instant::now();
                             writer.write(&format!("w{w}/msg-{i:03}.bin"), &data).unwrap();
                             writer.commit_to_swarm().unwrap();
+                            mine.push(started.elapsed().as_nanos() as u64);
                         }
+                        intervals.lock().unwrap().push(mine);
                     }));
                 }
                 for h in handles {
@@ -1039,11 +1057,18 @@ fn run_nodusfs_phases(report: &mut Value, work: &Path, tree: &Path, big: &Path, 
                 let logical_now = stats.logical_bytes - last_stats.logical_bytes;
                 let stored_now = stats.disk_bytes - last_stats.disk_bytes;
                 last_stats = stats;
+                let all = intervals.lock().unwrap().clone();
+                let per_writer_p50: Vec<u64> =
+                    all.iter().map(|v| percentile(v.clone(), 0.5)).collect();
+                let per_writer_p95: Vec<u64> =
+                    all.iter().map(|v| percentile(v.clone(), 0.95)).collect();
                 scaling.insert(format!("{n}"), json!({
                     "writers": n,
                     "messages_total": n * 25,
                     "wall_s": wall,
                     "msgs_per_s": (n * 25) as f64 / wall,
+                    "per_writer_publish_p50_ms": percentile(per_writer_p50, 0.5) as f64 / 1e6,
+                    "per_writer_publish_p95_ms": percentile(per_writer_p95, 0.5) as f64 / 1e6,
                     "round_logical_bytes": logical_now,
                     "round_stored_bytes": stored_now,
                 }));
@@ -1051,7 +1076,9 @@ fn run_nodusfs_phases(report: &mut Value, work: &Path, tree: &Path, big: &Path, 
             b["swarm_scaling"] = json!({
                 "sweep": scaling,
                 "group_commit": group_commit_label(),
-                "note": "each writer holds its own session; publishes rebase onto the moving head; message bodies share an 8 KiB prefix so cross-agent artifact overlap is priced in the dedup column",
+                "head_registry": head_registry_label(),
+                "publish_rebase": publish_rebase_label(),
+                "note": "each writer holds its own session; the publish path merges against the current head inside the namespace publish lock (publish-scoped rebase) or, behind the NODUSFS attribution toggles, the optimistic CAS loop; per-writer publish interval is the median across writers of each writer's own median op time; message bodies share an 8 KiB prefix so cross-agent artifact overlap is priced in the dedup columns",
                 "label": "measured",
             });
         }
