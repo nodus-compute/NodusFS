@@ -18,7 +18,7 @@
 //! file is an optimization, never a correctness requirement.
 
 use crate::{Addr, FsError};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 
 /// The segment index: content address -> (offset in the segment, payload length),
@@ -240,6 +240,95 @@ impl SegmentStore {
     #[cfg(test)]
     pub fn len(&self) -> usize {
         self.index.len()
+    }
+
+    /// Every known address with its stored (compressed) payload length (the
+    /// gc mark pass enumerates the store).
+    pub fn addrs_with_lens(&self) -> Vec<(Addr, u64)> {
+        self.index
+            .iter()
+            .map(|(a, l)| (a.clone(), l.len as u64))
+            .collect()
+    }
+
+    /// Physical reclaim: remove every frame of `reap` from the store,
+    /// rewriting each affected segment into a fresh segment file that holds
+    /// only its survivors (fdatasynced, then published by rename), retiring
+    /// the old segment files afterwards. Segments with no reaped frames are
+    /// left untouched. Crash safety: the replacement is published before the
+    /// old files are deleted, so a crash mid-compaction can only resurrect
+    /// reaped frames (the next gc re-reaps them), never lose a survivor.
+    /// Returns the reaped addresses with the stored bytes they freed.
+    ///
+    /// The caller holds the store's segments lock; gc finalizes the open
+    /// tail segment first, so every segment here is closed and immutable.
+    pub fn compact(&mut self, reap: &HashSet<Addr>) -> Result<Vec<(Addr, u64)>, FsError> {
+        let mut freed: Vec<(Addr, u64)> = Vec::new();
+        let mut per_seg: HashMap<u32, Vec<(Addr, SegLoc)>> = HashMap::new();
+        for (addr, loc) in self.index.iter() {
+            per_seg.entry(loc.seg).or_default().push((addr.clone(), *loc));
+        }
+        let mut seg_ids: Vec<u32> = per_seg.keys().copied().collect();
+        seg_ids.sort_unstable();
+        for seg_id in seg_ids {
+            let frames = &per_seg[&seg_id];
+            if !frames.iter().any(|(a, _)| reap.contains(a)) {
+                continue;
+            }
+            for (a, loc) in frames.iter().filter(|(a, _)| reap.contains(a)) {
+                freed.push((a.clone(), loc.len as u64));
+                self.index.remove(a);
+            }
+            let survivors: Vec<(Addr, SegLoc)> = frames
+                .iter()
+                .filter(|(a, _)| !reap.contains(a))
+                .cloned()
+                .collect();
+            if survivors.is_empty() {
+                self.files.remove(&seg_id);
+                let _ = std::fs::remove_file(self.dir.join(format!("seg-{seg_id}.seg")));
+                let _ = std::fs::remove_file(self.dir.join(format!("seg-{seg_id}.idx.json")));
+                continue;
+            }
+            // Rewrite survivors into a fresh segment, byte-identical frames.
+            let new_id = self.next_seg;
+            self.next_seg += 1;
+            let old_path = self.dir.join(format!("seg-{seg_id}.seg"));
+            let old = std::fs::File::open(&old_path)?;
+            let seg_tmp = self.dir.join(format!("seg-{new_id}.seg.tmp"));
+            let idx_tmp = self.dir.join(format!("seg-{new_id}.idx.json.tmp"));
+            let mut index: HashMap<Addr, (u64, u32)> = HashMap::new();
+            {
+                let mut offset = 0u64;
+                let mut out = std::fs::File::create(&seg_tmp)?;
+                for (addr, loc) in &survivors {
+                    let mut raw = vec![0u8; HEADER_LEN as usize + loc.len as usize];
+                    old.read_exact_at(&mut raw, loc.offset)?;
+                    index.insert(addr.clone(), (offset, loc.len));
+                    offset += raw.len() as u64;
+                    out.write_all(&raw)?;
+                }
+                out.sync_data()?;
+            }
+            {
+                let mut f = std::fs::File::create(&idx_tmp)?;
+                let bytes = serde_json::to_vec(&index).map_err(|e| FsError::Corrupt(e.to_string()))?;
+                f.write_all(&bytes)?;
+                f.sync_data()?;
+            }
+            std::fs::rename(&seg_tmp, self.dir.join(format!("seg-{new_id}.seg")))?;
+            std::fs::rename(&idx_tmp, self.dir.join(format!("seg-{new_id}.idx.json")))?;
+            // The replacement is published; retiring the old files can only
+            // fail harmlessly (a leftover old file resurrects reaped frames,
+            // which the next gc re-reaps).
+            self.files.remove(&seg_id);
+            let _ = std::fs::remove_file(&old_path);
+            let _ = std::fs::remove_file(self.dir.join(format!("seg-{seg_id}.idx.json")));
+            for (addr, (offset, len)) in index {
+                self.index.insert(addr, SegLoc { seg: new_id, offset, len });
+            }
+        }
+        Ok(freed)
     }
 }
 

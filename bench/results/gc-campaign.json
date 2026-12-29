@@ -1,0 +1,39 @@
+{
+  "ambient": {
+    "label": "measured",
+    "load_sample": "23:49  up  7:02, 4 users, load averages: 2.63 1.85 1.49",
+    "rss_kb_at_start": 1856,
+    "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+  },
+  "meta": {
+    "host": "Mac.attlocal.net",
+    "label": "measured",
+    "notes": [
+      "cold-page cache control on macOS requires root; warm steady-state is the measured regime and is labeled as such",
+      "overlayfs is not measurable on this device (no FUSE, no Docker); the Linux/mini lane row carries the honest gap"
+    ],
+    "order": [
+      "baselines",
+      "nodusfs"
+    ],
+    "quick": false,
+    "ts": "epoch+1798523349691ms",
+    "wall_seconds": 6.572049625
+  },
+  "nodusfs": {
+    "w9_gc": {
+      "during_reap_ratio": 0.6740331491712707,
+      "gc_reap_ms": 30,
+      "gc_reaped_chunks": 400,
+      "gc_reaped_stored_bytes": 1904467,
+      "gc_report_p50_ms": 4.788334,
+      "label": "measured",
+      "note": "the reap loop competes with the writer for the segments lock; compaction rewrites whole segments, so the during-reap ratio prices that honestly",
+      "seed_discarded_sessions": 50,
+      "seed_garbage_logical_bytes": 2048000,
+      "seed_garbage_stored_bytes": 1904467,
+      "write_ops_during_reap_per_s": 81.33333333333333,
+      "write_ops_solo_per_s": 120.66666666666667
+    }
+  }
+}

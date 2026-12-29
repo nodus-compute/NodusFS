@@ -10,7 +10,7 @@ use crate::journal::Journal;
 use crate::layer::{self, LayerManifest};
 use crate::session;
 use crate::{Addr, FsError, LayerId, StoreConfig, StoreStats};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -131,6 +131,22 @@ impl RamTier {
     fn resident_bytes(&self) -> u64 {
         self.bytes
     }
+
+    /// Remove one address (gc reap): the slot is freed and its bytes leave
+    /// the resident total. Not counted as an eviction: eviction is demotion
+    /// to disk, a reap removes the backing store too.
+    fn remove(&mut self, addr: &Addr) -> bool {
+        match self.map.remove(addr) {
+            None => false,
+            Some(slot) => {
+                let len = self.nodes[slot as usize].value.len() as u64;
+                self.unlink(slot);
+                self.free.push(slot);
+                self.bytes = self.bytes.saturating_sub(len);
+                true
+            }
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -141,7 +157,10 @@ pub(crate) struct StatsInner {
 
 /// Reference counts: layers hold chunks durably; sessions hold floating
 /// references for their uncommitted writes. A chunk with zero references is
-/// prunable (v0 reports it; `nodusfs-gc` reaps it — docs/nodusfs.md §2).
+/// a gc candidate (`nodusfs-gc` reaps it across a checkpoint boundary; see
+/// the gc module. The write path's commit section and the gc's verify share
+/// the segments lock, so a reference is never taken against data a reap
+/// removed).
 #[derive(Debug, Default)]
 pub(crate) struct Refs {
     pub floating: HashMap<Addr, u64>,
@@ -197,6 +216,18 @@ struct GroupSync {
     publish_hold_ns: AtomicU64,
 }
 
+/// GC coordination: the single-runner lock (one gc pass at a time per store)
+/// and the candidate set a committing writer consults under the reference
+/// lock. A candidate that gains a reference is canceled there and then, so a
+/// commit racing the reaper can never lose the chunk it is about to
+/// reference (the reap's zero-reference verify is nested under the same
+/// segments lock the write path's commit section uses).
+#[derive(Debug, Default)]
+pub struct GcShared {
+    pub runner: Mutex<()>,
+    pub pending: Mutex<HashSet<Addr>>,
+}
+
 pub struct NodusStore {
     pub cfg: StoreConfig,
     /// The swarm communication bus: a generation counter bumped on every
@@ -226,6 +257,9 @@ pub struct NodusStore {
     pub(crate) segments: Mutex<crate::segments::SegmentStore>,
     pub(crate) journal: Option<Journal>,
     /// Live sessions (for the store stats' open count and the service).
+    /// GC coordination: single-runner lock + the candidate set committing
+    /// writers cancel under the reference lock.
+    pub gc: GcShared,
     pub(crate) sessions_open: AtomicU64,
 }
 
@@ -259,6 +293,7 @@ impl NodusStore {
             stats: Mutex::new(StatsInner::default()),
             segments: Mutex::new(segments),
             journal,
+            gc: GcShared::default(),
             sessions_open: AtomicU64::new(0),
         }))
     }
@@ -274,65 +309,114 @@ impl NodusStore {
         Ok(self.put_chunks(&[bytes])?.remove(0))
     }
 
-    /// Store a batch of chunks as ONE segment append — the v1 write path
-    /// (per-write syscalls: one segment write + one journal record, versus
+    /// Store a batch of chunks as ONE segment append (the v1 write path:
+    /// per-write syscalls: one segment write + one journal record, versus
     /// v0's four-plus per chunk). Returns the addresses in input order.
+    ///
+    /// The commit section below is the gc protocol's writer side: presence of
+    /// every address is re-verified under the same segments lock the gc
+    /// removes frames under, and the floating references are taken inside
+    /// that section. A reference is therefore never taken against data the
+    /// store no longer holds, and the gc's zero-reference verify (also nested
+    /// under that lock) can never interleave with the verify + reference
+    /// here. The dedup pre-check above is an optimization only: any address
+    /// that lost its frames to a concurrent reap is re-stored before the
+    /// reference lands.
     pub(crate) fn put_chunks(&self, chunks: &[&[u8]]) -> Result<Vec<Addr>, FsError> {
         let addrs: Vec<Addr> = chunks.iter().map(|b| chunk::addr_of(b)).collect();
-        let mut batch: Vec<(Addr, Vec<u8>)> = Vec::new();
-        let mut fresh_compressed = 0u64;
-        let mut dedup_saved = 0u64;
-        let mut logical = 0u64;
-        // One short segments lock for the whole batch's dedup check; the
+        // One short segments lock for the whole batch's dedup pre-check; the
         // compression (the CPU-bound part) runs outside it so concurrent
         // writers don't serialize on zstd.
-        let known: Vec<bool> = {
+        let mut dedup_now: Vec<bool> = {
             let seg = self.segments.lock().unwrap();
             addrs.iter().map(|a| seg.contains(a)).collect()
         };
-        for (i, bytes) in chunks.iter().enumerate() {
-            logical += bytes.len() as u64;
-            if known[i] || self.object_path(&addrs[i]).exists() {
-                dedup_saved += bytes.len() as u64;
-            } else {
-                let stored = chunk::compress_at(bytes, self.cfg.compression_level)?;
-                fresh_compressed += stored.len() as u64;
+        let mut fresh: Vec<usize> = (0..chunks.len())
+            .filter(|&i| !dedup_now[i] && !self.object_path(&addrs[i]).exists())
+            .collect();
+        loop {
+            let mut batch: Vec<(Addr, Vec<u8>)> = Vec::with_capacity(fresh.len());
+            for &i in &fresh {
+                let stored = chunk::compress_at(chunks[i], self.cfg.compression_level)?;
                 batch.push((addrs[i].clone(), stored));
             }
-        }
-        {
             let mut seg = self.segments.lock().unwrap();
+            // Commit-time re-verify (the gc resurrection race): reap removes
+            // frames under this same lock, so a dedup arm that predates a
+            // reap is re-checked here before any reference is taken.
+            let missing: Vec<usize> = (0..chunks.len())
+                .filter(|&i| {
+                    dedup_now[i]
+                        && !seg.contains(&addrs[i])
+                        && !self.object_path(&addrs[i]).exists()
+                })
+                .collect();
+            for &i in &missing {
+                dedup_now[i] = false;
+            }
+            let mut stored_bytes = 0u64;
+            let mut stored_fresh = 0u64;
             if !batch.is_empty() {
-                let fresh = seg.put_batch(&batch)?;
-                let mut s = self.stats.lock().unwrap();
-                s.store.disk_bytes += fresh_compressed;
-                s.store.chunks += fresh;
+                let mut to_store: Vec<(Addr, Vec<u8>)> = Vec::with_capacity(batch.len());
+                for (addr, payload) in batch {
+                    if !seg.contains(&addr) {
+                        stored_bytes += payload.len() as u64;
+                        to_store.push((addr, payload));
+                    }
+                }
+                stored_fresh = seg.put_batch(&to_store)?;
             }
-            // The batch's accounting lands in one critical section instead
-            // of two mutex round-trips per chunk.
-            let mut s = self.stats.lock().unwrap();
-            s.store.dedup_saved_bytes += dedup_saved;
-            s.store.logical_bytes += logical;
-        }
-        // One floating reference per chunk until a layer or a drop accounts
-        // for it, then straight into the RAM tier (§6: writes are about to
-        // be re-read by the agent loop).
-        {
-            let mut refs = self.refs.lock().unwrap();
-            for addr in &addrs {
-                *refs.floating.entry(addr.clone()).or_default() += 1;
+            if missing.is_empty() {
+                // Every address is present: take the floating references
+                // inside this section, so a concurrent gc (which verifies
+                // zero references nested under this same lock) can never slip
+                // between our presence check and our reference.
+                {
+                    let mut refs = self.refs.lock().unwrap();
+                    let mut pend = self.gc.pending.lock().unwrap();
+                    let pending_hot = !pend.is_empty();
+                    for addr in &addrs {
+                        *refs.floating.entry(addr.clone()).or_default() += 1;
+                        // A gc candidate that gains a reference stops being one.
+                        if pending_hot {
+                            pend.remove(addr);
+                        }
+                    }
+                }
+                {
+                    let mut s = self.stats.lock().unwrap();
+                    let mut dedup_saved = 0u64;
+                    let mut logical = 0u64;
+                    for (i, bytes) in chunks.iter().enumerate() {
+                        if dedup_now[i] {
+                            dedup_saved += bytes.len() as u64;
+                        }
+                        logical += bytes.len() as u64;
+                    }
+                    s.store.disk_bytes += stored_bytes;
+                    s.store.chunks += stored_fresh;
+                    s.store.dedup_saved_bytes += dedup_saved;
+                    s.store.logical_bytes += logical;
+                }
+                drop(seg);
+                // Straight into the RAM tier (§6: writes are about to be
+                // re-read by the agent loop).
+                let mut ram = self.ram.lock().unwrap();
+                let mut evictions = 0u64;
+                for (addr, bytes) in addrs.iter().zip(chunks.iter()) {
+                    evictions += ram.put(addr.clone(), bytes.to_vec().into());
+                }
+                drop(ram);
+                if evictions > 0 {
+                    self.stats.lock().unwrap().store.ram_evictions += evictions;
+                }
+                return Ok(addrs);
             }
+            // A reap raced the dedup arm: re-store the vanished frames
+            // (compression outside the lock again), then re-verify.
+            drop(seg);
+            fresh = (0..chunks.len()).filter(|&i| !dedup_now[i]).collect();
         }
-        let mut ram = self.ram.lock().unwrap();
-        let mut evictions = 0u64;
-        for (addr, bytes) in addrs.iter().zip(chunks.iter()) {
-            evictions += ram.put(addr.clone(), bytes.to_vec().into());
-        }
-        drop(ram);
-        if evictions > 0 {
-            self.stats.lock().unwrap().store.ram_evictions += evictions;
-        }
-        Ok(addrs)
     }
 
     /// Durability point for the segment store: fdatasync the open segment
@@ -981,6 +1065,12 @@ impl NodusStore {
 
     pub(crate) fn bump_pack_hit(&self) {
         self.stats.lock().unwrap().pack_hits += 1;
+    }
+
+    /// Drop a reaped chunk from the RAM tier so a cache hit can never serve
+    /// data the store no longer holds (the reap path calls this; gc module).
+    pub(crate) fn gc_drop_ram(&self, addr: &Addr) {
+        self.ram.lock().unwrap().remove(addr);
     }
 
     pub(crate) fn record_journal_op(&self, session: &str, seq: u64, op: &str, path: &str, chunks: &[Addr], bytes: u64) {

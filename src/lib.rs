@@ -10,13 +10,15 @@
 //! mini-lane build without touching call sites.
 
 pub use store::{NodusStore, open_session_on};
+pub use gc_floating::{GcCandidate, GcMarker, GcMode, GcReport};
 
 pub mod chunk;
+pub mod gc;
+pub mod gc_floating;
 pub mod journal;
 pub mod layer;
 #[cfg(all(target_os = "linux", feature = "mount"))]
 pub mod mount;
-pub mod gc;
 pub mod net;
 pub mod posix;
 pub mod segments;
@@ -145,6 +147,15 @@ pub struct StoreStats {
     pub publish_lock_holds: u64,
     #[serde(default)]
     pub publish_lock_hold_us: u64,
+    /// GC runs completed (reap mode only; report runs change nothing).
+    pub gc_runs: u64,
+    /// Chunks physically reclaimed by gc (kept honest: disk_bytes and
+    /// logical_bytes drop by exactly what a reap removed).
+    pub gc_reaped_chunks: u64,
+    pub gc_reaped_stored_bytes: u64,
+    pub gc_reaped_logical_bytes: u64,
+    /// The checkpoint epoch the last reap marked across.
+    pub gc_last_epoch: u64,
 }
 
 /// Store configuration. `ram_budget_bytes` defaults to 256 MiB (§6).
