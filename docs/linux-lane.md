@@ -72,6 +72,11 @@ tmpfs caveat below exists.
   vite dev console. These were running before and after; the campaign did not
   start or stop any of them.
 - VM loadavg before the campaign: 0.01 0.02 0.00; after: 1.69 0.77 0.29.
+- macOS mini campaign (run after the VM campaign finished, same one-at-a-time
+  rule): host loadavg before 2.49 2.63 2.66; after 3.02 2.90 2.77. Wall time
+  147.2 s, all five gates passed. Its JSON records worktree_dirty true
+  because the campaign's own output files were present untracked at run
+  time; the measured binary and notes are from commit 9cdfe85.
 - The suite records load averages, swap, and its own RSS next to every pair
   (`ambient` arrays in the JSON); `ambient_start` carries the run's opening
   snapshot. All timing rows are labeled measured.
