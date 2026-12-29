@@ -6,10 +6,11 @@ provenance journal, and an FS-shaped communication bus.
 
 Status: prototype (v0 store + v1 write path + the Dec 28 write-path pass:
 tail-only appends and group commit + the Dec 29 publish-path pass: the
-cohort-gated group commit and publish-scoped rebase), interface frozen, 38
-tests green, a measured head-to-head suite against APFS, a user-level RAM
-disk, and git's worktree/clone flows, plus measured swarm-bus rows.
-Clean-room original code, Apache-2.0.
+cohort-gated group commit and publish-scoped rebase + content-addressed
+garbage collection), interface frozen, 44 tests green, a measured
+head-to-head suite against APFS, a user-level RAM disk, and git's
+worktree/clone flows, plus measured swarm-bus rows. Clean-room original
+code, Apache-2.0.oating chunks)
 
 ## The problem it works on
 
@@ -222,6 +223,64 @@ metadata-fdatasync decision is untouched. Diagnostic counters (group-sync
 count and time per lane, publish-lock held time, per-writer sync/publish/
 adopt phases) land in the results JSON beside every row.
 
+### Garbage collection (nodusfs-gc, Dec 29)
+
+A discarded session leaves its overlay chunks stored but referenced by
+nothing; v0 reported zero-reference chunks and reaped nothing, so a churn of
+discarded sessions piled up as reachable-from-nothing bytes. `nodusfs-gc`
+closes that loop. The default is **report-only**: an inventory of
+zero-reference chunks with counts and bytes, and it touches nothing. Actual
+reaping runs behind an explicit flag and is receipted into the provenance
+journal.
+
+What counts as live (a chunk outside all of these is a candidate):
+
+- a committed layer's manifest, read fresh from `layers/` every run (swarm
+  heads included; in-memory state is never trusted for layers),
+- a live session's overlay,
+- the provenance journal, including replay-needed records: every chunk named
+  by a session that has not yet recorded `drop` stays, so a crashed session
+  remains reconstructable,
+- in-flight publishes are covered by the two above (publish chunks are the
+  committing session's live refs until the commit lands).
+
+The crash-consistency design, stated plainly:
+
+- Marks are recomputed from durable state every run; no mutable marking state
+  is stored anywhere that can go stale silently. The one persisted artifact
+  is a checkpoint marker (`gc/marker.json`), written between mark pass 1 and
+  pass 2, embedding the journal's prefix at the boundary (byte length, line
+  count, SHA-256). Journal replay confirms it: the journal is append-only, so
+  a marker whose prefix no longer hashes true is stale or tampered, the run
+  reports the detection, and marking is recomputed from durable state. A
+  confirmation failure on the run's own marker aborts the run before a single
+  byte is touched.
+- A candidate is reaped only after it has been unreferenced across that
+  checkpoint boundary: unreferenced at mark pass 1, marker written, then the
+  pass-2 zero-reference verify nested inside the segments lock that removes
+  frames. A commit racing the reaper cancels the candidate under the
+  reference lock, and the write path re-verifies presence under that same
+  lock before taking references, so commit-during-gc cannot lose a referenced
+  chunk.
+- Reclaim is whole-segment compaction: surviving frames are rewritten into a
+  fresh segment file (fdatasynced, published by rename), then the old segment
+  is retired, so a crash mid-reap can only resurrect garbage (the next run
+  re-reaps it), never lose a survivor. The open tail segment is rolled first.
+  Reclaimed bytes and counts go back into the accounting, and the run is
+  receipted as an auditable journal record: what was reaped, when, and the
+  checkpoint epoch it was a candidate across.
+
+```sh
+nodusfs-gc --root /tmp/nodusfs            # report-only inventory
+nodusfs-gc --root /tmp/nodusfs --reap     # checkpointed, journal-audited reap
+make gc-eval                              # the gc eval battery (cargo test gc_eval)
+```
+
+Limits, stated: gc is single-runner per store (the store's own sidecar
+process; concurrent in-process commits are fully protected and tested), and
+its liveness protection across processes comes from the manifests and the
+journal, not from other processes' live sessions.
+
 ### Where a general FS still wins (stated plainly)
 
 - APFS wins raw large-file sequential throughput and any syscall-complete
@@ -248,7 +307,7 @@ adopt phases) land in the results JSON beside every row.
 ```sh
 git clone https://github.com/pvarshh/nodus-fs
 cd nodus-fs
-make verify   # the gate: clippy + tests (38 green at the publish-path-pass head)
+make verify   # the gate: clippy + tests (44 green, the gc eval battery included)loating chunks)
 make bench    # the quick head-to-head: boot, checkout-equivalent, context
               # reads, writes, appends (per-file and growing-file), dedup,
               # RAM-budget sweep, teardown, journal overhead, swarm bus
@@ -440,9 +499,11 @@ monorepo's docs.
 - **CDC chunking**: content-defined chunking for shifted-insert edits, with
   its own bench.
 - **FUSE3 mount**: the Linux mount seam behind the same trait.
-- **`nodusfs-gc` for sessions**: `nodusfs gc` reclaims unreferenced layers and chunks offline; reaping
-  uncommitted floating chunks of live sessions online is still to come.
-- **Crates.io + git dependency**: the monorepo consumes NodusFS via a path
+- **`nodusfs-gc` for floating chunks**: shipped Dec 29: content-addressed
+  gc of uncommitted floating chunks with a report-only default, a
+  checkpointed reap, and its own eval battery (see the garbage collection
+  section). The hub port's offline layer-level reaper is `nodusfs gc`.
+ git dependency**: the monorepo consumes NodusFS via a path
   dependency today; a git dependency or crates.io comes later.
 
 ## CI: local-first

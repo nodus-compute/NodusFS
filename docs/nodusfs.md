@@ -49,8 +49,8 @@ Goals (v0):
 
 Non-goals (v0): POSIX mount semantics on macOS (see §7), network/multi-host
 sharing, arbitrary syscall surface, ACLs, crash-consistency beyond the journal
-replay contract, content-addressed garbage collection of uncommitted floating
-chunks (v0 leaves them for a `nodusfs-gc`; documented).
+replay contract. (Content-addressed garbage collection of uncommitted floating
+chunks was listed here at v0 and has since landed: §13.)
 
 ## 3. Architecture
 
@@ -417,5 +417,98 @@ row lands measured, not assumed.
 5. ✅ Write-path pass (Dec 28, this repo): tail-only appends (W4b lane
    added) + group commit for swarm publishes; same-window A/B receipts in
    the README.
-6. Integration PR behind the trait (follow-up; not this wave).
-7. Linux lane: FUSE3 mount + JuiceFS/overlayfs/ZFS rows on the mini.
+6. ✅ nodusfs-gc (Dec 29, this repo): content-addressed gc of uncommitted
+   floating chunks; report-only default, checkpointed reap, eval battery (§13).
+7. Integration PR behind the trait (follow-up; not this wave).
+8. Linux lane: FUSE3 mount + JuiceFS/overlayfs/ZFS rows on the mini.
+
+## 13. Garbage collection (nodusfs-gc, landed Dec 29)
+
+A discarded session leaves its overlay chunks stored in the segment pool but
+referenced by nothing. GC closes that loop with content-addressed collection
+whose default is **report-only**: the inventory of zero-reference chunks with
+counts and bytes is computed and returned, and nothing is written, moved, or
+receipted. Reaping runs behind an explicit flag (the store API's `GcMode::Reap`
+or `nodusfs-gc --reap`), receipts into the provenance journal, and is
+replayable from that audit trail.
+
+**Liveness.** A chunk is live at marking time iff any of:
+
+1. a committed layer's manifest references it. The durable truth is read
+   fresh every run: every manifest file under `layers/` (swarm heads are
+   manifests too). In-memory layer references are never trusted, so a
+   store reopened after a crash marks correctly from the first run.
+2. a live session's overlay holds a floating reference (in-process).
+3. the provenance journal carries a record of a session that has not yet
+   recorded `drop`. Replay-needed records protect their chunks: a session
+   that crashed mid-flight stays reconstructable, so its overlay chunks stay
+   put. This is the rule that makes the eval property "no gc run can ever
+   reap a chunk a replay would need" true by construction, not by hope.
+4. an in-flight publish: covered by 2 and 3, since publish chunks are the
+   committing session's live references until the refs transfer to the layer.
+
+Only chunks unreferenced by all of those are candidates.
+
+**Crash consistency, stated plainly.** Marks are recomputed from durable
+state on every run; no mutable marking state is persisted anywhere. The one
+persisted artifact is the checkpoint marker, `gc/marker.json`, written
+atomically (tmp + rename, fsynced before the rename: deliberately stronger
+than the manifest publish path, because the marker anchors audit claims)
+between mark pass 1 and pass 2. It carries the epoch, a run id, the
+candidate counts, and the journal's prefix at the boundary: byte length,
+line count, SHA-256. Journal replay confirms the marker: the journal is
+append-only, so a recorded prefix must still hash true; a mismatch is
+staleness or tampering, never normal growth. A marker that fails
+confirmation is reported (`marker_stale_detected`) and marking is recomputed;
+the run's own marker failing confirmation right after it was written aborts
+the run before any byte is touched.
+
+**The grace rule (commit-during-gc).** A candidate is reaped only after it
+has been unreferenced across the checkpoint boundary: unreferenced at mark
+pass 1, marker written and confirmed, then mark pass 2 re-verifies with the
+zero-reference check nested inside the segments lock that removes frames. A
+concurrent commit that references a candidate cancels it under the reference
+lock, and the write path's commit section re-verifies every address's
+presence under that same lock before taking references, so a committing
+session can never reference data a reap removed. The write path also
+re-stores any dedup-arm chunk whose frames vanished mid-write, so a
+reference is never taken against absent data.
+
+**Physical reclaim.** Reclaim is whole-segment compaction: the affected
+segment's surviving frames are rewritten into a fresh segment file
+(fdatasynced, published by rename, then the old segment retired), so a
+crash mid-reap can only resurrect reaped frames (the next run re-reaps
+them) and never lose a survivor. The open tail segment is rolled first (a
+legitimate segment roll: fdatasync + roll-time index), so every segment is
+compactable. v0-layout per-chunk object files are deleted directly, and
+only when their address is truly zero-reference.
+
+**Accounting.** Reclaimed bytes and counts go back into the store stats:
+`disk_bytes`, chunk count, and `logical_bytes` drop by exactly what a reap
+removed, plus the `gc_*` counters (`StoreStats`), so the dedup ratio and
+RAM numbers stay honest after a run (reaped chunks also leave the RAM
+tier, so a cache hit can never serve data the store no longer holds).
+
+**Audit.** Every reap is receipted into the provenance journal as one `gc`
+record: epoch, run id, timestamp, the journal prefix it marked across
+(length + sha256), and the reaped list with per-chunk stored and logical
+bytes. What was reaped, when, and why it was a candidate at that moment is
+replayable from the journal alone.
+
+**Eval battery.** `cargo test gc_eval` (or `make gc-eval`) gates: (a) reap
+over a store with discarded sessions reaps only true zero-reference chunks,
+(b) no run reaps a chunk a replay would need (crash case, across a store
+reopen), (c) concurrent commit-during-gc loses no referenced chunk, with
+writers deliberately re-writing garbage bytes to race the dedup-resurrection
+arm, (d) report-only mode touches nothing (byte-identical store files,
+identical accounting, no marker), plus marker staleness detection, audit
+replay, and v0-layout object reaping.
+
+**Limits, stated.** GC is single-runner per store (the store's own sidecar
+process). In-process concurrent commits are fully protected and tested;
+cross-process stores are out of scope for v1, and their liveness protection
+comes from the manifests and the journal rather than another process's live
+sessions. Sessions that dropped leave only journal receipts, not data: the
+second-brain replay seam is guaranteed for crash-orphaned (non-terminal)
+sessions and for committed content (via layers), while a dropped session's
+discarded overlay bytes are exactly what gc exists to reclaim.

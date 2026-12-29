@@ -30,4 +30,7 @@ hooks:
 	git config core.hooksPath .githooks
 	@echo "pre-push hook installed: every push from this clone runs make verify first"
 
-.PHONY: verify bench bench-full eval eval-smoke eval-report hooks
+.PHONY: verify bench bench-full eval eval-smoke eval-report hooks gc-eval
+
+gc-eval:
+	cargo test gc_eval -- --nocapture

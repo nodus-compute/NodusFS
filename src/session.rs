@@ -228,6 +228,18 @@ impl crate::AgentView for Session {
                 );
             }
         }
+        // Tail-only append: the entry's shared prefix chunks stay intact;
+        // only the appended bytes' chunks are stored, so the op costs
+        // O(append) not O(file). The appended bytes' floating references are
+        // mirrored into the session (one per chunk, like write): drop
+        // releases them (the chunks become gc candidates), commit transfers
+        // them into the layer. Without this mirror the store-level
+        // reference would leak and an appended chunk could never be reaped.
+        let mut floating = std::mem::take(&mut self.floating);
+        for addr in &addrs {
+            *floating.entry(addr.clone()).or_default() += 1;
+        }
+        self.floating = floating;
         let seq = self.next_seq();
         {
             let mut st = self.stats.borrow_mut();
@@ -415,8 +427,8 @@ impl Session {
         Ok(id)
     }
 
-    /// Merge the session's overlay onto an arbitrary base manifest — the
-    /// write-wins/deletes-remove logic commit() and publish share.
+    /// Merge the session's overlay onto an arbitrary base manifest (the
+    /// write-wins/deletes-remove logic commit() and publish share).
     fn merged_entries(&self, base_manifest: Option<&LayerManifest>) -> Vec<crate::layer::EntryManifest> {
         let (upserts, deletes) = self.overlay_ops();
         crate::store::merge_overlay(base_manifest, &upserts, &deletes)
@@ -570,7 +582,7 @@ impl crate::SwarmView for Session {
 }
 
 /// Replay a session's ops from the journal back into a fresh session over
-/// the same base — the replayable-sessions seam. Ops after (and including)
+/// the same base (the replayable-sessions seam). Ops after (and including)
 /// the latest commit are re-applied; a replayed session is a *new* session
 /// whose overlay matches the journal tail.
 pub fn replay_session(
@@ -884,7 +896,7 @@ mod swarm_publish_tests {
         let m = s.manifest_for(&head).unwrap();
         assert!(m.lookup("a/from-agent-a.md").is_some(), "agent a's entry survives b's rebase");
         assert!(m.lookup("b/from-agent-b.md").is_some(), "agent b's entry survives");
-        assert_eq!(head.0, idb.0, "the head is the last publisher's layer — rebased, not forked");
+        assert_eq!(head.0, idb.0, "the head is the last publisher's layer (rebased, not forked)");
         assert_ne!(ida.0, idb.0, "each publish mints its own rebase layer; heads advance");
         // The bus generation moved twice.
         assert!(s.swarm_generation() >= 2);

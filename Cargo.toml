@@ -40,3 +40,7 @@ mount = ["dep:fuser"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 fuser = { version = "0.23", optional = true, default-features = false }
+
+[[bin]]
+name = "nodusfs-gc"
+path = "src/bin/nodusfs-gc.rs"
