@@ -85,6 +85,8 @@ assert 'let same = if k == Kind::Exec { *uk == Kind::File } else { k == *uk };' 
 assert 'if k != Kind::Dir && up_ancestors.contains(p) {\n                return false;' in rb
 assert '!ancestors(p).any(|a| matches!(up.get(a), Some(Kind::File | Kind::Link)))' in rb
 assert 'Ok((Kind::Exec, p)) => files.contains(p),' in rb and rb.rstrip().endswith("validate(&out)?;\n    Ok(out)\n}")
+assert rb.index('Ok((Kind::Exec, p)) => files.contains(p),') < rb.index(
+    'if let Some(e) = upserts.iter().find(|e| !out.iter().any(|o| o.path == e.path)) {\n        return Err(') < rb.index('validate(&out)?;')
 pt = body(store, "pub fn publish_tree(")
 assert pt.index("let entries = crate::posix::resolve(&upserts, merged)?;") < pt.index("self.write_and_publish_head(")
 assert "if total > max_bytes {" in pt
@@ -119,11 +121,22 @@ for i in P:
     base_exec_kept = And(bx[i], Not(up_here), Not(up_blocks), Not(up_desc))
     keep_exec_same = And(bx[i], up_here, uk[i] == FILE)
     ox[i] = And(ok[i] == FILE, Or(ux[i], base_exec_kept, keep_exec_same))
+# A publish may carry an executable mark without its file (for a file already in the head): upserts need valid
+# kinds, not that each mark's file is upserted too. resolve refuses the publish when a mark ends up with no file.
+def valid_up(k, x):
+    return And([And(k[i] >= NONE, k[i] <= DIR) for i in P] + [Implies(x[i], Or(k[i] == FILE, k[i] == NONE)) for i in P]
+               + [Implies(k[i] != NONE, And([Not(Or(k[a] == FILE, k[a] == LINK)) for a in anc[i]])) for i in P])
+
+
+refused = Or([And(ux[i], ok[i] != FILE) for i in P])
 s = Solver()
-s.add(valid(bk, bx), valid(uk, ux), Not(valid(ok, ox)))
-proved("bounded: merging a valid publish onto a valid head and resolving yields a valid tree", s)
-s = Solver(); s.add(valid(bk, bx), valid(uk, ux), Or([And(uk[i] != NONE, ok[i] != uk[i]) for i in P]))
-proved("bounded: resolve keeps every upsert", s)
+s.add(valid(bk, bx), valid_up(uk, ux), Not(refused), Not(valid(ok, ox)))
+proved("bounded: an accepted publish merged onto a valid head resolves to a valid tree", s)
+s = Solver(); s.add(valid(bk, bx), valid_up(uk, ux), Not(refused),
+                    Or([Or(And(uk[i] != NONE, ok[i] != uk[i]), And(ux[i], Not(ox[i]))) for i in P]))
+proved("bounded: an accepted publish keeps every upsert, executable marks included", s)
+s = Solver(); s.add(valid(bk, bx), valid(uk, ux), refused)
+proved("bounded: a publish whose marks come with their files is never refused", s)
 s = Solver(); s.add(valid(bk, bx), valid(uk, ux), Or([And(uk[i] == NONE, bk[i] != NONE, ok[i] == NONE,
     Not(Or([uk[j] != NONE for j in P if i in anc[j]] + [Or(uk[a] == FILE, uk[a] == LINK) for a in anc[i]] or [BoolVal(False)]))) for i in P]))
 proved("bounded: resolve drops a base entry only when an upsert conflicts with it", s)

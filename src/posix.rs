@@ -123,7 +123,8 @@ pub fn validate(entries: &[EntryManifest]) -> Result<(), FsError> {
 
 /// After a merge: keep every upsert, drop base entries that conflict with them (the same logical path as another
 /// kind, a base file or symlink above an upserted path, anything below an upserted file or symlink) and executable
-/// marks left without their file. The result must validate.
+/// marks left without their file. An upsert that cannot be kept (an executable mark with no file) is an error.
+/// The result must validate.
 pub fn resolve(upserts: &[EntryManifest], merged: Vec<EntryManifest>) -> Result<Vec<EntryManifest>, FsError> {
     let up_paths: HashSet<&str> = upserts.iter().map(|e| e.path.as_str()).collect();
     let mut up: HashMap<String, Kind> = HashMap::new();
@@ -165,6 +166,10 @@ pub fn resolve(upserts: &[EntryManifest], merged: Vec<EntryManifest>) -> Result<
         Ok((Kind::Exec, p)) => files.contains(p),
         _ => true,
     });
+    // Every upsert lands: an executable mark for a file in neither the upserts nor the base is refused, not dropped.
+    if let Some(e) = upserts.iter().find(|e| !out.iter().any(|o| o.path == e.path)) {
+        return Err(bad(format!("executable mark {} has no file", e.path)));
+    }
     validate(&out)?;
     Ok(out)
 }
