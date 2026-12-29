@@ -730,11 +730,11 @@ impl NodusStore {
             None => self.swarm_lock.lock().unwrap(),
         };
         let head = self.swarm_head_snapshot(ns)?;
-        let base = match &head {
-            Some(h) => Some((*self.manifest_for(h)?).clone()),
+        let base: Option<std::sync::Arc<crate::layer::LayerManifest>> = match &head {
+            Some(h) => Some(self.manifest_for(h)?),
             None => None,
         };
-        let entries = merge_overlay(base.as_ref(), &overlay, deletes);
+        let entries = merge_overlay(base.as_deref(), &overlay, deletes);
         let manifest = crate::layer::LayerManifest::build(entries);
         let bytes = serde_json::to_vec(&manifest).unwrap();
         let id = self.write_and_publish_head(ns, manifest, false, &bytes)?;
