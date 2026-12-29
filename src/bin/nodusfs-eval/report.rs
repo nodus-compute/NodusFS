@@ -419,6 +419,19 @@ checks that gate them pass.\n\n",
             ));
         }
         out.push('\n');
+        let caveats: Vec<String> = node["rows"]
+            .as_array()
+            .unwrap_or(&vec![])
+            .iter()
+            .filter_map(|r| r["caveat"].as_str().map(String::from))
+            .collect();
+        if !caveats.is_empty() {
+            out.push_str("Row caveats (machine scoping the row itself declares):\n\n");
+            for c in caveats {
+                out.push_str(&format!("- {c}\n"));
+            }
+            out.push('\n');
+        }
         // The cells that were not run, with their stated reasons.
         let mut not_run: Vec<String> = Vec::new();
         for side in node["sides"].as_array().unwrap_or(&vec![]) {
@@ -582,6 +595,16 @@ mod tests {
         }
         let err = render_from(&eval, "bench/results/eval.json").unwrap_err();
         assert!(err.contains("no stated reason"), "{err}");
+    }
+
+    #[test]
+    fn a_row_caveat_renders_under_the_table() {
+        let mut eval = complete_eval();
+        eval["timing"]["W_BOOT"]["rows"][0]["caveat"] =
+            json!("[not-a-tmpfs-row on this machine] (no tmpfs mount available) open the prepared session tree");
+        let out = render_from(&eval, "bench/results/eval.json").unwrap();
+        assert!(out.contains("Row caveats"), "{out}");
+        assert!(out.contains("not-a-tmpfs-row on this machine"));
     }
 
     #[test]

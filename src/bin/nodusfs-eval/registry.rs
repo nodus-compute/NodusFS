@@ -368,15 +368,56 @@ impl Backend for ApfsBackend {
 pub struct TmpfsBackend {
     dev: Mutex<Option<String>>,
     mount: Mutex<Option<PathBuf>>,
+    /// Set in prepare when this machine cannot give the backend a real
+    /// tmpfs: the row then measures a normal-directory path and says so
+    /// instead of wearing the tmpfs label dishonestly.
+    degraded: Mutex<Option<String>>,
+}
+
+/// The caveat marker the row note and the report both carry.
+pub const TMPFS_DEGRADED_PREFIX: &str = "[not-a-tmpfs-row on this machine]";
+
+fn fstype_of(path: &Path) -> Option<String> {
+    // /proc/mounts: find the longest mount point that prefixes `path`.
+    let mounts = std::fs::read_to_string("/proc/mounts").ok()?;
+    let target = path.canonicalize().ok()?;
+    let mut best: Option<(usize, String)> = None;
+    for line in mounts.lines() {
+        let mut it = line.split_whitespace();
+        let mnt = it.nth(1)?;
+        let fstype = it.next()?.to_string();
+        let mnt = unescape_mount(mnt);
+        let m = std::path::PathBuf::from(&mnt).canonicalize().ok()?;
+        if target.starts_with(&m) {
+            let len = m.as_os_str().len();
+            if best.as_ref().map(|(l, _)| len > *l).unwrap_or(true) {
+                best = Some((len, fstype));
+            }
+        }
+    }
+    best.map(|(_, fstype)| fstype)
+}
+
+fn unescape_mount(mnt: &str) -> String {
+    // /proc/mounts escapes spaces as \040 and tabs as \011.
+    mnt.replace("\\040", " ").replace("\\011", "\t")
 }
 
 impl TmpfsBackend {
     pub fn new() -> Self {
-        TmpfsBackend { dev: Mutex::new(None), mount: Mutex::new(None) }
+        TmpfsBackend {
+            dev: Mutex::new(None),
+            mount: Mutex::new(None),
+            degraded: Mutex::new(None),
+        }
     }
 
     fn mount(&self) -> Option<PathBuf> {
         self.mount.lock().unwrap().clone()
+    }
+
+    fn degraded_reason(&self) -> Option<String> {
+        self.degraded.lock().unwrap().clone()
     }
 }
 
@@ -392,7 +433,11 @@ impl Backend for TmpfsBackend {
     }
 
     fn title(&self) -> String {
-        "tmpfs: a user-level RAM disk (hdiutil ram:// on macOS, /dev/shm on Linux); volatile, not durable, not deduped".into()
+        let base = "tmpfs: a user-level RAM disk (hdiutil ram:// on macOS, /dev/shm on Linux); volatile, not durable, not deduped";
+        match self.degraded_reason() {
+            Some(reason) => format!("{base}; DEGRADED HERE: {reason}"),
+            None => base.to_string(),
+        }
     }
 
     fn family(&self) -> &'static str {
@@ -430,11 +475,29 @@ impl Backend for TmpfsBackend {
             }
             (PathBuf::from("/Volumes/noduseval"), Some(dev))
         } else {
-            let mount = std::env::temp_dir().join("nodusfs-eval-shm");
+            // Linux: /dev/shm is the honest tmpfs row when the machine
+            // actually mounts tmpfs there; otherwise the backend degrades
+            // to a normal directory and every row it produces says so.
+            let shm = PathBuf::from("/dev/shm");
+            let real = if shm.is_dir() && fstype_of(&shm).as_deref() == Some("tmpfs") {
+                true
+            } else {
+                *self.degraded.lock().unwrap() = Some(
+                    "no tmpfs mount available (checked /dev/shm); the row measures the TMPDIR path below on its real filesystem".to_string(),
+                );
+                false
+            };
+            let mount = if real {
+                shm.join("nodusfs-eval")
+            } else {
+                std::env::temp_dir().join("nodusfs-eval-dir")
+            };
             std::fs::create_dir_all(&mount).map_err(|e| e.to_string())?;
             (mount, None)
         };
-        let tree = mount.join("prepared-tree");
+        let work = mount.join("work");
+        std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+        let tree = work.join("prepared-tree");
         let ok = sh("cp", &["-R", &ctx.small_tree.display().to_string(), &tree.display().to_string()], &mount);
         if !ok {
             return Err("cp -R of the fixture tree onto the RAM disk failed".into());
@@ -454,6 +517,20 @@ impl Backend for TmpfsBackend {
     }
 
     fn run(&self, op: Op, p: &OpParams) -> Result<RunOut, String> {
+        let mut out = self.run_inner(op, p)?;
+        if let Some(reason) = self.degraded_reason() {
+            let prefix = format!("{TMPFS_DEGRADED_PREFIX} ({reason}) ");
+            out.note = Some(match out.note.take() {
+                Some(n) => format!("{prefix}{n}"),
+                None => prefix.trim_end().to_string(),
+            });
+        }
+        Ok(out)
+    }
+}
+
+impl TmpfsBackend {
+    fn run_inner(&self, op: Op, p: &OpParams) -> Result<RunOut, String> {
         let mount = self.mount().ok_or("backend not prepared")?;
         let dir = mount.join("work");
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;

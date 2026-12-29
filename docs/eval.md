@@ -26,7 +26,7 @@ Both `make eval` and `make eval-smoke` write:
 - `bench/results/eval-report.md`: generated from that JSON. Never hand-edit
   it; regenerate instead (`make eval-report`).
 
-A campaign runs on a quiet machine, one at a time (the standing crew rule).
+The toolchain is pinned by rust-toolchain.toml and recorded in every results JSON's machine block, so receipts do not drift between toolchains. A campaign runs on a quiet machine, one at a time (the standing crew rule).
 `--pairs` below 4 is refused: the statistical protocol is the product.
 
 ## The protocol, stated plainly
@@ -103,6 +103,16 @@ Baselines are named and self-describing. Today's set, in report order:
 | journal_off | internal control: the store with the journal disabled |
 | uds_echo | internal control: raw socket echo for the bus row |
 | (configured) | any mounted POSIX filesystem via `--dir-baseline name=/mount/point` |
+
+The tmpfs row is machine-scoped and says so. On macOS the backend attaches a
+real RAM disk (hdiutil ram://). On Linux it uses /dev/shm only when
+/proc/mounts shows /dev/shm is actually tmpfs; otherwise the backend
+DEGRADES: every row it produces carries a `[not-a-tmpfs-row on this
+machine]` caveat in the JSON, the report renders the caveat under the
+table, and the row is then a normal-directory measurement, never a
+RAM-disk number wearing the tmpfs label. Real RAM-disk cells stay
+machine-scoped: a campaign's tmpfs numbers belong to the machine whose
+RAM disk produced them.
 
 The registry is the extension point and nothing above it changes to add a
 row. A Linux machine adds ext4, overlayfs, ZFS or btrfs snapshot/clone, or a

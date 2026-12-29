@@ -549,6 +549,11 @@ fn run_paired(
         let Some(b_state) = baseline_states.get(&id) else { continue };
         let title = backend.title();
         let note = b_state.note.clone().unwrap_or_default();
+        let caveat = if note.starts_with(crate::registry::TMPFS_DEGRADED_PREFIX) {
+            Some(note.clone())
+        } else {
+            None
+        };
         let row = match def.metric {
             Metric::TimePerOp | Metric::OpsPerRate => {
                 if b_state.samples.is_empty() || subject_state.samples.is_empty() {
@@ -578,6 +583,7 @@ fn run_paired(
                     "same_window_ratio": round3(ratio),
                     "ratio_direction": "baseline_median / nodusfs_median; above 1 means NodusFS faster",
                     "ambient": ambient_per_pair,
+                    "caveat": caveat,
                     "label": "measured",
                     "gates": def.gates,
                     "gate_status": "pass",
@@ -602,6 +608,7 @@ fn run_paired(
                     "same_window_ratio": round3(ratio),
                     "ratio_direction": "nodusfs_bytes / baseline_bytes; below 1 means NodusFS stores less",
                     "ambient": ambient_per_pair,
+                    "caveat": caveat,
                     "label": "measured",
                     "gates": def.gates,
                     "gate_status": "pass",
