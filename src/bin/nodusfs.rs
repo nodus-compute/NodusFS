@@ -1,0 +1,145 @@
+// Copyright (c) 2026 Pranav Varshney and Nodus Factory contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! `nodusfs`: POSIX trees on NodusFS, locally and over the network service.
+//!
+//!   nodusfs seal STORE_DIR SRC_DIR                  print the layer id of SRC_DIR's tree
+//!   nodusfs materialize STORE_DIR LAYER DEST_DIR    write a sealed tree into DEST_DIR
+//!   nodusfs serve --store DIR --listen ADDR --secret-file FILE [--max-tree-mib N]
+//!   nodusfs token --secret-file FILE --ns NS --perm r|rw
+//!   nodusfs pull --url URL --token-file FILE --root DIR --index FILE [--owner UID:GID] [--skip-existing]
+//!                [--jobs N] [--max-mib N]
+//!   nodusfs push --url URL --token-file FILE --root DIR --index FILE [--jobs N] [--max-upload-mib N] PREFIX...
+
+use nodusfs::net;
+use nodusfs::posix::{self, MaterializeOptions};
+use nodusfs::{LayerId, StoreConfig};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Instant;
+
+fn die(msg: impl std::fmt::Display) -> ! {
+    eprintln!("nodusfs: {msg}");
+    std::process::exit(1)
+}
+
+/// `--flag value` options, bare `--switch` flags and positional arguments.
+struct Args {
+    opts: HashMap<String, String>,
+    flags: Vec<String>,
+    rest: Vec<String>,
+}
+
+fn parse(args: &[String], switches: &[&str]) -> Args {
+    let (mut opts, mut flags, mut rest) = (HashMap::new(), Vec::new(), Vec::new());
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if let Some(name) = a.strip_prefix("--") {
+            if switches.contains(&name) {
+                flags.push(name.to_owned());
+            } else {
+                let v = it.next().unwrap_or_else(|| die(format!("--{name} needs a value")));
+                opts.insert(name.to_owned(), v.clone());
+            }
+        } else {
+            rest.push(a.clone());
+        }
+    }
+    Args { opts, flags, rest }
+}
+
+impl Args {
+    fn req(&self, k: &str) -> String {
+        self.opts.get(k).cloned().unwrap_or_else(|| die(format!("--{k} is required")))
+    }
+    fn num(&self, k: &str, default: u64) -> u64 {
+        self.opts.get(k).map(|v| v.parse().unwrap_or_else(|_| die(format!("--{k} must be a number")))).unwrap_or(default)
+    }
+    fn file(&self, k: &str) -> String {
+        let p = self.req(k);
+        std::fs::read_to_string(&p).unwrap_or_else(|e| die(format!("{p}: {e}"))).trim().to_owned()
+    }
+}
+
+fn store(dir: &str) -> Arc<nodusfs::store::NodusStore> {
+    nodusfs::store::NodusStore::open(StoreConfig::new(dir)).unwrap_or_else(|e| die(e))
+}
+
+fn main() {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let Some(cmd) = argv.first() else { die("usage: nodusfs seal|materialize|serve|token|pull|push ...") };
+    let a = parse(&argv[1..], &["skip-existing"]);
+    let t = Instant::now();
+    match cmd.as_str() {
+        "seal" => {
+            let [dir, src] = &a.rest[..] else { die("usage: nodusfs seal STORE_DIR SRC_DIR") };
+            println!("{}", posix::seal_tree(&store(dir), std::path::Path::new(src)).unwrap_or_else(|e| die(e)));
+        }
+        "materialize" => {
+            let [dir, layer, dest] = &a.rest[..] else { die("usage: nodusfs materialize STORE_DIR LAYER DEST_DIR") };
+            std::fs::create_dir_all(dest).unwrap_or_else(|e| die(e));
+            let stats = posix::materialize_layer(&store(dir), &LayerId(layer.clone()), std::path::Path::new(dest), &MaterializeOptions::default())
+                .unwrap_or_else(|e| die(e));
+            eprintln!("nodusfs: wrote {} files in {:.2}s", stats.len(), t.elapsed().as_secs_f64());
+        }
+        "serve" => {
+            let dir = a.req("store");
+            let cfg = net::ServerConfig {
+                store: store(&dir),
+                state_dir: PathBuf::from(&dir).join("net"),
+                secret: a.file("secret-file").into_bytes(),
+                max_tree_bytes: a.num("max-tree-mib", 8192) << 20,
+                max_body_bytes: 1 << 30,
+            };
+            let listen = a.req("listen");
+            eprintln!("nodusfs: serving {dir} on {listen}");
+            net::Server::new(cfg).unwrap_or_else(|e| die(e)).serve(&listen).unwrap_or_else(|e| die(e));
+        }
+        "token" => {
+            let perm = match a.req("perm").as_str() {
+                "r" => net::Perm::Read,
+                "rw" => net::Perm::ReadWrite,
+                _ => die("--perm must be r or rw"),
+            };
+            println!("{}", net::mint(a.file("secret-file").as_bytes(), &a.req("ns"), perm).unwrap_or_else(|e| die(e)));
+        }
+        "pull" => {
+            let owner = a.opts.get("owner").map(|o| {
+                let (u, g) = o.split_once(':').unwrap_or_else(|| die("--owner is UID:GID"));
+                (u.parse().unwrap_or_else(|_| die("bad uid")), g.parse().unwrap_or_else(|_| die("bad gid")))
+            });
+            let opts = net::PullOptions {
+                root: PathBuf::from(a.req("root")),
+                index: PathBuf::from(a.req("index")),
+                materialize: MaterializeOptions {
+                    owner,
+                    skip_existing: a.flags.iter().any(|f| f == "skip-existing"),
+                    jobs: a.num("jobs", 8) as usize,
+                    ..MaterializeOptions::default()
+                },
+                max_bytes: a.num("max-mib", 8192) << 20,
+            };
+            let r = net::pull(&a.req("url"), &a.file("token-file"), &opts).unwrap_or_else(|e| die(e));
+            eprintln!("nodusfs: pulled {} files, {} bytes, layer {} in {:.2}s",
+                r.files, r.bytes, r.layer.as_deref().unwrap_or("none"), t.elapsed().as_secs_f64());
+        }
+        "push" => {
+            if a.rest.is_empty() {
+                die("push needs at least one PREFIX");
+            }
+            let opts = net::PushOptions {
+                root: PathBuf::from(a.req("root")),
+                index: PathBuf::from(a.req("index")),
+                prefixes: a.rest.clone(),
+                jobs: a.num("jobs", 8) as usize,
+                max_upload_bytes: a.num("max-upload-mib", 3072) << 20,
+            };
+            let r = net::push(&a.req("url"), &a.file("token-file"), &opts).unwrap_or_else(|e| die(e));
+            eprintln!("nodusfs: pushed {} upserts, {} deletes, {} new chunks ({} bytes), layer {} in {:.2}s",
+                r.upserts, r.deletes, r.uploaded_chunks, r.uploaded_bytes, r.layer.as_deref().unwrap_or("unchanged"),
+                t.elapsed().as_secs_f64());
+        }
+        _ => die(format!("unknown command {cmd}")),
+    }
+}

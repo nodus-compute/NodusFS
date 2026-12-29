@@ -23,6 +23,10 @@ name = "nodusfs-bench"
 path = "src/bin/nodusfs-bench.rs"
 
 [[bin]]
+name = "nodusfs"
+path = "src/bin/nodusfs.rs"
+
+[[bin]]
 name = "nodusfsd"
 path = "src/bin/nodusfsd.rs"
 

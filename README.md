@@ -313,6 +313,43 @@ FUSE3 mount (`fusermount` is unprivileged there) as the next seam; the mount
 sits behind the same `AgentFs`/`AgentView` traits, so nothing above them
 changes. Full seam decision table: [docs/nodusfs.md](docs/nodusfs.md) §7.
 
+## POSIX trees and the network service
+
+Nodus Compute's sandbox snapshots and CI dependency caches are moving onto NodusFS. This pass brings in what they need:
+
+- **POSIX trees** (`src/posix.rs`): a directory tree with the executable bit, symlinks and empty directories,
+  sealed into an ordinary layer. Like git, a tree keeps no owners, other mode bits or times. Attributes ride in the
+  layer as reserved entries (`.nodusfs/x/<path>` executable, `.nodusfs/l/<path>` symlink whose content is the
+  target, `.nodusfs/d/<path>` empty directory), so merge, dedup, transfer and rebase carry them per path and the
+  frozen manifest format is unchanged. Tree files are cut at fixed 64 KiB boundaries so a client without a store
+  computes the same addresses. `seal_tree_checked` bounds entries and bytes before reading any data and returns
+  each file's SHA-256. `materialize` refuses to pass through an existing symlink or non-directory, opens files with
+  `O_NOFOLLOW`, and creates symlinks only after every file, so no write goes through a link.
+- **Merges that stay valid**: a publish's upserts win per path; base entries that conflict with them (the same path
+  as another kind, a file or symlink above an upserted path, anything below an upserted file or symlink) are dropped,
+  and the result must validate before the head moves.
+- **Network service** (`src/net.rs`, `nodusfs serve`): POSIX trees on namespace heads over HTTP/1.1 for machines
+  that do not share a disk. A token (`v1.<ns>.<r|rw>.<HMAC>`) names one namespace and a permission. A namespace
+  reads chunks only from its own recent heads, can publish only chunks that are in its head or that it uploaded,
+  and the "which chunks are missing" answer never depends on another namespace's content. Uploads are checked
+  against their addresses. The client (`nodusfs pull` / `nodusfs push`) restores a head, remembers what it wrote,
+  and later publishes only what changed, uploading only chunks the namespace cannot already use.
+
+```sh
+nodusfs serve --store /var/lib/nodusfs --listen 0.0.0.0:8098 --secret-file /etc/nodusfs.secret
+nodusfs token --secret-file /etc/nodusfs.secret --ns repo-1234 --perm rw > token
+nodusfs pull --url http://HOST:8098 --token-file token --root / --index /run/nodusfs.index --owner 1001:1001
+#   ... the job fills caches ...
+nodusfs push --url http://HOST:8098 --token-file token --root / --index /run/nodusfs.index home/runner/.cache
+nodusfs seal STORE_DIR SRC_DIR            # local: print the layer id
+nodusfs materialize STORE_DIR LAYER DEST  # local: write it back
+```
+
+`proofs/prove_tree_and_net.py` (needs `z3-solver`) proves the authorization table, chunk visibility, and, over a
+bounded path universe, that resolving a merge yields a valid tree, keeps every upsert and drops only conflicting
+base entries, and that base plus a diff equals the desired tree inside the pushed prefixes. Its source anchors fail
+if the code they describe changes.
+
 ## Design doc
 
 [docs/nodusfs.md](docs/nodusfs.md) is the full design: architecture, the
