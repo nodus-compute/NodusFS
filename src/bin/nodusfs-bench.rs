@@ -26,6 +26,7 @@ use std::time::Instant;
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let quick = args.iter().any(|a| a == "--quick");
+    let gc_only = args.iter().any(|a| a == "--gc-only");
     let posix_dir = args
         .iter()
         .position(|a| a == "--posix-dir")
@@ -51,7 +52,7 @@ fn main() {
             "order": ["baselines", "nodusfs"],
             "notes": [
                 "cold-page cache control on macOS requires root; warm steady-state is the measured regime and is labeled as such",
-                "overlayfs is not measurable on this device (no Docker, no FUSE); the Linux/mini lane row carries the honest gap",
+                "overlayfs is not measurable on this device (no FUSE, no Docker); the Linux/mini lane row carries the honest gap",
             ],
         },
         "ambient": ambient(),
@@ -64,6 +65,20 @@ fn main() {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
     ));
     std::fs::create_dir_all(&work).unwrap();
+
+    if gc_only {
+        // The standalone gc campaign (one lane, one machine, quiet): the W9
+        // row plus the ambient snapshot, nothing else runs.
+        report["nodusfs"] = json!({});
+        report["nodusfs"]["w9_gc"] = gc_lane(&work);
+        report["meta"]["wall_seconds"] = json!(started.elapsed().as_secs_f64());
+        std::fs::write(&out_path, serde_json::to_string_pretty(&report).unwrap()).unwrap();
+        eprintln!("nodusfs-bench: wrote {}", out_path.display());
+        println!("{}", serde_json::to_string_pretty(&report["nodusfs"]["w9_gc"]).unwrap());
+        let _ = std::fs::remove_dir_all(&work);
+        return;
+    }
+
     let tree = work.join("tree");
     build_fixture_tree(&tree, &scale);
     let big = work.join("big-tree");
@@ -1155,101 +1170,10 @@ fn run_nodusfs_phases(report: &mut Value, work: &Path, tree: &Path, big: &Path, 
         });
     }
 
-    // W9 gc: report + reap latency over a garbage-heavy store, then the
-    // concurrent-write cost of a reap loop vs the solo write rate
-    // (same-window A/B, medians; ambient is recorded per run at the report
-    // root). Seeded with the discarded-session churn shape: sessions that
-    // wrote unique content and dropped without committing.
-    {
-        let store = nodus_store(work, "gc-store", true, 256 * 1024 * 1024, true);
-        let small_tree = work.join("gc-tree");
-        std::fs::create_dir_all(&small_tree).unwrap();
-        std::fs::write(small_tree.join("ctx.md"), b"gc lane base layer").unwrap();
-        let base = store.seal_snapshot(&small_tree).unwrap();
-        let mut seed = 9_000u64;
-        for _ in 0..50 {
-            // A discarded session: unique body, dropped without committing.
-            let mut view = open_session_on(&store, Some(base.clone())).unwrap();
-            let p = format!("scratch/d{seed}.md");
-            let data = body_text(seed, 40 * 1024);
-            view.write(&p, &data).unwrap();
-            seed += 1;
-            drop(view);
-        }
-        for _ in 0..3 {
-            // Live content for contrast: committed layers stay referenced.
-            let mut view = open_session_on(&store, Some(base.clone())).unwrap();
-            let p = format!("live/l{seed}.md");
-            view.write(&p, b"live body".as_ref()).unwrap();
-            seed += 1;
-            view.commit().unwrap();
-        }
-
-        let mut report_ms = Vec::new();
-        for _ in 0..3 {
-            report_ms.push(time_ns(|| {
-                let _ = store.gc(nodusfs::gc::GcMode::Report).unwrap();
-            }));
-        }
-        let reap = store.gc(nodusfs::gc::GcMode::Reap).unwrap();
-
-        // Same-window A/B: a writer loop (open, write unique 4 KiB, drop)
-        // alone, then the same loop while a reaper runs, interleaved twice.
-        let seed_cell = std::sync::atomic::AtomicU64::new(20_000);
-        let small_tree = small_tree.clone();
-        let write_window = |store: &Arc<NodusStore>, seconds: f64| -> f64 {
-            let deadline = Instant::now() + std::time::Duration::from_secs_f64(seconds);
-            let mut ops = 0u64;
-            loop {
-                let base = store.seal_snapshot(&small_tree).unwrap();
-                let mut view = open_session_on(store, Some(base)).unwrap();
-                let s = seed_cell.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let data = body_text(s, 4 * 1024);
-                view.write(&format!("scratch/w{s}.md"), &data).unwrap();
-                drop(view);
-                ops += 1;
-                if Instant::now() >= deadline {
-                    break;
-                }
-            }
-            ops as f64 / seconds
-        };
-        let mut solo = Vec::new();
-        let mut together = Vec::new();
-        for _ in 0..2 {
-            solo.push(write_window(&store, 1.5));
-            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let stop2 = stop.clone();
-            let reaper_store = store.clone();
-            let reaper = std::thread::spawn(move || {
-                while !stop2.load(std::sync::atomic::Ordering::Relaxed) {
-                    let _ = reaper_store.gc(nodusfs::gc::GcMode::Reap);
-                }
-            });
-            together.push(write_window(&store, 1.5));
-            stop.store(true, std::sync::atomic::Ordering::Relaxed);
-            reaper.join().unwrap();
-        }
-        solo.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        together.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        let solo_med = solo[solo.len() / 2];
-        let together_med = together[together.len() / 2];
-
-        b["w9_gc"] = json!({
-            "seed_discarded_sessions": 50,
-            "seed_garbage_logical_bytes": reap.candidate_logical_bytes,
-            "seed_garbage_stored_bytes": reap.candidate_stored_bytes,
-            "gc_report_p50_ms": percentile(report_ms, 0.5) as f64 / 1e6,
-            "gc_reap_ms": reap.elapsed_ms,
-            "gc_reaped_chunks": reap.reaped.len(),
-            "gc_reaped_stored_bytes": reap.reaped.iter().map(|c| c.stored_bytes).sum::<u64>(),
-            "write_ops_solo_per_s": solo_med,
-            "write_ops_during_reap_per_s": together_med,
-            "during_reap_ratio": together_med / solo_med.max(1.0),
-            "note": "the reap loop competes with the writer for the segments lock; compaction rewrites whole segments, so the during-reap ratio prices that honestly",
-            "label": "measured",
-        });
-    }
+    // W9 gc (fn gc_lane): report + reap latency over a garbage-heavy
+    // store, then the concurrent-write cost of a reap loop vs the solo
+    // write rate (same-window A/B, medians).
+    b["w9_gc"] = gc_lane(work);
 
     let stats = main.stats();
     b["w1"] = json!({
@@ -1265,6 +1189,100 @@ fn run_nodusfs_phases(report: &mut Value, work: &Path, tree: &Path, big: &Path, 
         "label": "measured",
     });
     let _ = chunk::CHUNK_SIZE;
+}
+
+
+/// The W9 gc lane (shared by the full suite and --gc-only): report + reap
+/// latency over a garbage-heavy store, then the concurrent-write cost of a
+/// reap loop vs the solo write rate (same-window A/B, medians).
+fn gc_lane(work: &Path) -> Value {
+    let store = nodus_store(work, "gc-store", true, 256 * 1024 * 1024, true);
+    let small_tree = work.join("gc-tree");
+    std::fs::create_dir_all(&small_tree).unwrap();
+    std::fs::write(small_tree.join("ctx.md"), b"gc lane base layer").unwrap();
+    let base = store.seal_snapshot(&small_tree).unwrap();
+    let mut seed = 9_000u64;
+    for _ in 0..50 {
+        // A discarded session: unique body, dropped without committing.
+        let mut view = open_session_on(&store, Some(base.clone())).unwrap();
+        let p = format!("scratch/d{seed}.md");
+        let data = body_text(seed, 40 * 1024);
+        view.write(&p, &data).unwrap();
+        seed += 1;
+        drop(view);
+    }
+    for _ in 0..3 {
+        // Live content for contrast: committed layers stay referenced.
+        let mut view = open_session_on(&store, Some(base.clone())).unwrap();
+        let p = format!("live/l{seed}.md");
+        view.write(&p, b"live body").unwrap();
+        seed += 1;
+        view.commit().unwrap();
+    }
+
+    let mut report_ms = Vec::new();
+    for _ in 0..3 {
+        report_ms.push(time_ns(|| {
+            let _ = store.gc(nodusfs::gc::GcMode::Report).unwrap();
+        }));
+    }
+    let reap = store.gc(nodusfs::gc::GcMode::Reap).unwrap();
+
+    // Same-window A/B: a writer loop (open, write unique 4 KiB, drop)
+    // alone, then the same loop while a reaper runs, interleaved twice.
+    let seed_cell = std::sync::atomic::AtomicU64::new(20_000);
+    let writer_base = store.seal_snapshot(&small_tree).unwrap();
+    let write_window = |store: &Arc<NodusStore>, seconds: f64| -> f64 {
+        let deadline = Instant::now() + std::time::Duration::from_secs_f64(seconds);
+        let mut ops = 0u64;
+        loop {
+            let mut view = open_session_on(store, Some(writer_base.clone())).unwrap();
+            let s = seed_cell.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let data = body_text(s, 4 * 1024);
+            view.write(&format!("scratch/w{s}.md"), &data).unwrap();
+            drop(view);
+            ops += 1;
+            if Instant::now() >= deadline {
+                break;
+            }
+        }
+        ops as f64 / seconds
+    };
+    let mut solo = Vec::new();
+    let mut together = Vec::new();
+    for _ in 0..2 {
+        solo.push(write_window(&store, 1.5));
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop2 = stop.clone();
+        let reaper_store = store.clone();
+        let reaper = std::thread::spawn(move || {
+            while !stop2.load(std::sync::atomic::Ordering::Relaxed) {
+                let _ = reaper_store.gc(nodusfs::gc::GcMode::Reap);
+            }
+        });
+        together.push(write_window(&store, 1.5));
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        reaper.join().unwrap();
+    }
+    solo.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    together.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let solo_med = solo[solo.len() / 2];
+    let together_med = together[together.len() / 2];
+
+    json!({
+        "seed_discarded_sessions": 50,
+        "seed_garbage_logical_bytes": reap.candidate_logical_bytes,
+        "seed_garbage_stored_bytes": reap.candidate_stored_bytes,
+        "gc_report_p50_ms": percentile(report_ms, 0.5) as f64 / 1e6,
+        "gc_reap_ms": reap.elapsed_ms,
+        "gc_reaped_chunks": reap.reaped.len(),
+        "gc_reaped_stored_bytes": reap.reaped.iter().map(|c| c.stored_bytes).sum::<u64>(),
+        "write_ops_solo_per_s": solo_med,
+        "write_ops_during_reap_per_s": together_med,
+        "during_reap_ratio": together_med / solo_med.max(1.0),
+        "note": "the reap loop competes with the writer for the segments lock; compaction rewrites whole segments, so the during-reap ratio prices that honestly",
+        "label": "measured",
+    })
 }
 
 #[cfg(test)]

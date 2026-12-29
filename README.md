@@ -276,6 +276,19 @@ nodusfs-gc --root /tmp/nodusfs --reap     # checkpointed, journal-audited reap
 make gc-eval                              # the gc eval battery (cargo test gc_eval)
 ```
 
+Measured gc rows (one campaign, quiet device, ambient load 2.63 recorded at
+run time, honesty label: measured; `nodusfs-bench --gc-only`, the W9 lane):
+
+| row | number | note |
+|---|---|---|
+| gc report p50 over a 400-chunk store | **4.8 ms** | mark pass + inventory, no mutation |
+| gc reap of 400 garbage chunks (~1.9 MB stored) | **30 ms wall, 100% reclaimed** | 50 discarded sessions x 8 chunks; every seeded byte came back |
+| reap-loop write cost | **0.67x solo** (81 vs 121 ops/s, 4 KiB writes) | writer loop alone vs the same loop while a reaper loops, same-window interleaved A/B, medians |
+
+A reap costs ~30 ms and the write path keeps ~2/3 of its rate while gc runs
+in-process; both are prices paid explicitly, behind `--reap`, never on the
+hot path (report mode is pure).
+
 Limits, stated: gc is single-runner per store (the store's own sidecar
 process; concurrent in-process commits are fully protected and tested), and
 its liveness protection across processes comes from the manifests and the

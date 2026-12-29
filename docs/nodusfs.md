@@ -504,6 +504,15 @@ arm, (d) report-only mode touches nothing (byte-identical store files,
 identical accounting, no marker), plus marker staleness detection, audit
 replay, and v0-layout object reaping.
 
+**Measured rows** (one `nodusfs-bench --gc-only` campaign, quiet device,
+ambient load 2.63 recorded; honesty label: measured, same-window
+interleaved A/B for the concurrency row): mark + report p50 over a
+400-chunk store: 4.8 ms; one reap of 400 garbage chunks (~1.9 MB stored,
+50 discarded sessions): 30 ms wall, 100% of the seeded garbage reclaimed
+and the accounting moved by exactly that amount; concurrent writes during a
+reap loop: 0.67x the solo write rate (81 vs 121 ops/s of 4 KiB writes,
+medians of two interleaved pairs).
+
 **Limits, stated.** GC is single-runner per store (the store's own sidecar
 process). In-process concurrent commits are fully protected and tested;
 cross-process stores are out of scope for v1, and their liveness protection
