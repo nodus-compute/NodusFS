@@ -332,6 +332,21 @@ interface is untouched, and every swarm primitive composes with it:
   behind attribution toggles: `NODUSFS_PUBLISH_REBASE=0` restores the
   optimistic build-then-CAS loop, `NODUSFS_HEAD_REGISTRY=0` restores the
   global publish lock plus a head-file read per look.
+- **The cohort gate.** The publish critical section runs file I/O (the
+  manifest write and the head rename), and on this device an APFS
+  write+rename stalls ~20 ms p50 behind concurrent segment-sync churn
+  (probe: 0.115 ms quiet, 20.1 ms under 4-way fdatasync churn). So a sync
+  leader parks while covered publishers are still draining their head
+  moves (`GroupSyncState::drain`): one batched fdatasync carries the whole
+  publishing cohort, and the cohort's publishes run in a quiet window with
+  no sync in flight. The measured batch went from 1.0 to 12.5 publishers
+  per fdatasync at N=16 and the aggregate ceiling moved from ~1 sync per
+  message to ~1 sync per cohort. The gate is part of the rebase shape
+  (the optimistic attribution shape runs ungated); the cohort-linger
+  window (`NODUSFS_SYNC_LINGER_US`) was evaluated with the gate and
+  declined with the measured reason: parity to slightly negative, because
+  once the gate un-throttles ticket arrivals the batches form on their
+  own. Default 0, the knob stays for attribution.
 - **The bus.** A generation counter + condvar (`swarm_gen`/`swarm_cv`):
   every publish bumps the generation and wakes every waiter. Readers block
   on the condvar: zero polling, zero CPU while idle. Cross-process
@@ -374,7 +389,7 @@ layout, not a new protocol.
 |---|---|---|---|---|
 | bus roundtrip (publish → wake → read, 16 KiB message) | **recorded 13.9 ms p50 / 16.6 p95 · fresh rerun 10.9 ms p50 · write-path pass 5.9-6.8 ms p50 = 0.45-0.62× same-window (median 0.51×)** | raw UDS socket echo **49 µs** p50 | the gap is the *product*: the FS commit is durable (one batched fdatasync before publish; group commit prices the sync once per batch), content-addressed, rebased, and journaled; a socket echo is none of those | measured |
 | tokens per message (16 KiB payload) | **0** (the payload never enters a prompt: arithmetic) | words-in-prompt ~4,096 tokens *estimated* at 4 chars/token; the published orchestration baseline is ~2.5 s/turn | the bus moves payload without spending prompt tokens | 0-token row: arithmetic; words row: estimated; 2.5 s: published |
-| concurrent publish scaling (one namespace) | **recorded 91 → 126 msgs/s aggregate at N=2 → 16 (fsync-bound) · write-path pass 227-238 msgs/s at N=16 = 1.23-1.37× same-window (median 1.32×); N=2 parity (median 1.01×), N=4 median 1.10×, N=8 median 1.19×** | n/a (ours-only curve) | no longer fsync-bound: the batched sync prices once per batch of concurrent publishers; the remaining N=16 cost is the head-contention CAS retry storm (rebase rebuild + backoff, the next lever); with two writers the sync chain prices at one sync per publish either way, so there is no batch to join | measured |
+| concurrent publish scaling (one namespace) | **recorded 91 → 126 msgs/s aggregate at N=2 → 16 (fsync-bound) · write-path pass 227-238 msgs/s at N=16 = 1.23-1.37× same-window (median 1.32×); N=2 parity (median 1.01×) · publish-path pass: N=16 aggregate 208.6 → 687.9 msgs/s = 3.30× same-window (8 pairs, ranges 202.9-217.4 vs 655.7-726.2), N=8 3.05×, N=4 2.12×, N=2 parity 1.04×; per-writer publish p50 28.6 → 18.7 ms = 0.65×, p95 186.0 → 30.7 ms = 0.17×; the batch went from 1.0 to 12.5 publishers per fdatasync** | n/a (ours-only curve) | the flat 227-238 curve was the segment fdatasync serializing at a batch of 1 (sync wait was 84% of the N=16 wall, ~4.2 ms per sync, measured per lane): the CAS retry storm throttled covered writers from re-ticketing, which held the batch at 1, and the rebase-without-gate iteration measured worse (0.82× aggregate, declined with the measured reason). The cohort gate lets one sync carry the publishing cohort and gives its head moves a quiet I/O window; with two writers the sync chain still prices at one sync per publish either way (batch/sync 0.96 measured) | measured |
 | cross-agent dedup under the swarm (8 KiB shared prefix per writer) | **4.04×** (stored/logical per round, every N) | n/a (ours-only) | message bodies that share a prefix cost ~25% of their bytes once | measured |
 
 ### Positioning against distributed filesystems (the JuiceFS row)

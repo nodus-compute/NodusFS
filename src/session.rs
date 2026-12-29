@@ -376,22 +376,26 @@ impl Drop for Session {
 
 impl Session {
     /// Move this session's chunk references into a new layer's durable
-    /// references (shared by commit and commit_to_swarm).
+    /// references (shared by commit and commit_to_swarm). The whole
+    /// manifest transfers in ONE acquisition of the store's refs mutex;
+    /// the session's own floating map mirrors the same per-occurrence
+    /// accounting without touching the shared lock again.
     fn transfer_refs_for(&mut self, manifest: &LayerManifest) {
+        let mut items: Vec<(Addr, bool)> = Vec::new();
         for e in &manifest.entries {
             for c in &e.chunks {
-                if self.floating.get(c).copied().unwrap_or(0) > 0 {
-                    self.store.transfer_floating_to_layer(c);
+                let had = self.floating.get(c).copied().unwrap_or(0) > 0;
+                if had {
                     let n = self.floating.get_mut(c).unwrap();
                     *n -= 1;
                     if *n == 0 {
                         self.floating.remove(c);
                     }
-                } else {
-                    self.store.transfer_floating_to_layer(c);
                 }
+                items.push((c.clone(), had));
             }
         }
+        self.store.transfer_refs_batch(&items);
     }
 
     /// Move this session's chunk references into the published layer and
@@ -462,17 +466,38 @@ impl crate::SwarmView for Session {
         };
         let grouped = std::env::var("NODUSFS_GROUP_COMMIT").as_deref() != Ok("0");
         let rebase = std::env::var("NODUSFS_PUBLISH_REBASE").as_deref() != Ok("0");
-        if grouped {
-            self.store.sync_data_grouped()?;
-        }
         if rebase {
-            // The overlay merge ops are collected OUTSIDE the publish lock
-            // (no user code under the store's locks); the store merges them
-            // against the current head inside the lock and publishes once.
+            // Publish-scoped rebase: the durability point runs first (the
+            // cohort-gated group sync when group commit is on; the plain
+            // per-publish fdatasync when it is off), then ONE merge
+            // against the current head inside the publish critical
+            // section. The overlay merge ops are collected OUTSIDE the
+            // lock (no user code under the store's locks); the drain guard
+            // keeps the gate closed until this head move completes.
+            let drain = if grouped {
+                let t0 = std::time::Instant::now();
+                let guard = self.store.swarm_publish_sync()?;
+                self.stats.borrow_mut().swarm_sync_wait_us += t0.elapsed().as_micros() as u64;
+                Some(guard)
+            } else {
+                self.store.sync_data()?;
+                None
+            };
             let (upserts, deletes) = self.overlay_ops();
-            let (id, manifest) = self.store.publish_rebase(&ns, upserts, &deletes)?;
+            let t0 = std::time::Instant::now();
+            let published = self.store.publish_rebase(&ns, upserts, &deletes);
+            drop(drain);
+            let (id, manifest) = published?;
+            self.stats.borrow_mut().swarm_publish_us += t0.elapsed().as_micros() as u64;
+            let t0 = std::time::Instant::now();
             self.adopt_swarm_publish(manifest)?;
+            self.stats.borrow_mut().swarm_adopt_us += t0.elapsed().as_micros() as u64;
             return Ok(id);
+        }
+        if grouped {
+            let t0 = std::time::Instant::now();
+            self.store.sync_data_grouped()?;
+            self.stats.borrow_mut().swarm_sync_wait_us += t0.elapsed().as_micros() as u64;
         }
         // Optimistic CAS retry loop (the pre-rebase shape): publish
         // optimistically, rebase on the new head when another writer
@@ -482,6 +507,7 @@ impl crate::SwarmView for Session {
         let mut backoff_us = 200u64;
         let mut rng_state = 0x9e3779b97f4a7c15u64;
         for _ in 0..128 {
+            self.stats.borrow_mut().swarm_cas_attempts += 1;
             let head = self.store.swarm_head(&ns)?;
             let head_manifest = match &head {
                 Some(h) => Some(self.store.manifest_for(h)?),
@@ -501,8 +527,10 @@ impl crate::SwarmView for Session {
                         // per-publish fdatasync after the head move.
                         self.store.sync_data()?;
                     }
+                    let t0 = std::time::Instant::now();
                     let m = self.store.manifest_for(&id)?;
                     self.adopt_swarm_publish(m)?;
+                    self.stats.borrow_mut().swarm_adopt_us += t0.elapsed().as_micros() as u64;
                     return Ok(id);
                 }
                 Err(FsError::BadLayer(_)) => {

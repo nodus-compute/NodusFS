@@ -1,51 +1,51 @@
 {
   "ambient": {
     "label": "measured",
-    "load_sample": "16:41  up 18 days,  4:15, 4 users, load averages: 3.17 2.44 2.59",
-    "rss_kb_at_start": 1808,
-    "swap": "vm.swapusage: total = 4096.00M  used = 3385.00M  free = 711.00M  (encrypted)"
+    "load_sample": "23:21  up  6:35, 4 users, load averages: 1.52 1.41 1.46",
+    "rss_kb_at_start": 1776,
+    "swap": "vm.swapusage: total = 2048.00M  used = 790.81M  free = 1257.19M  (encrypted)"
   },
   "baselines": {
     "apfs": {
       "fixture_logical_bytes": 432128,
       "label": "measured",
-      "w1_boot_cp_clone_p50_us": 19386,
-      "w1_boot_cp_clone_p95_us": 23728,
-      "w1_boot_cp_copy_p50_us": 32234,
-      "w1_boot_cp_copy_p95_us": 34088,
-      "w2_bigtree_cp_clone_p50_us": 191122,
-      "w2_bigtree_cp_clone_p95_us": 192164,
-      "w2_bigtree_cp_copy_p50_us": 373652,
-      "w2_bigtree_cp_copy_p95_us": 378127,
-      "w2_bigtree_tar_extract_p50_us": 509756,
-      "w2_bigtree_tar_extract_p95_us": 545258,
+      "w1_boot_cp_clone_p50_us": 19715,
+      "w1_boot_cp_clone_p95_us": 20336,
+      "w1_boot_cp_copy_p50_us": 33329,
+      "w1_boot_cp_copy_p95_us": 35070,
+      "w2_bigtree_cp_clone_p50_us": 184232,
+      "w2_bigtree_cp_clone_p95_us": 206268,
+      "w2_bigtree_cp_copy_p50_us": 332479,
+      "w2_bigtree_cp_copy_p95_us": 336948,
+      "w2_bigtree_tar_extract_p50_us": 478003,
+      "w2_bigtree_tar_extract_p95_us": 505669,
       "w3_context_read_p50_us": 7,
       "w3_context_read_p95_us": 8,
-      "w4_append_ops_per_s": 64454.925961271096,
-      "w4_write_ops_per_s": 18091.857440418575,
-      "w4b_growing_append_ops_per_s": 32932.54924043888
+      "w4_append_ops_per_s": 61213.905786681506,
+      "w4_write_ops_per_s": 22952.26765168129,
+      "w4b_growing_append_ops_per_s": 64695.65076748586
     },
     "git": {
       "label": "measured",
-      "w1_boot_worktree_add_p50_us": 32388,
-      "w1_boot_worktree_add_p95_us": 33682
+      "w1_boot_worktree_add_p50_us": 33187,
+      "w1_boot_worktree_add_p95_us": 42277
     },
     "git_w2": {
       "label": "measured",
-      "w2_clone_shared_p50_us": 263989,
-      "w2_clone_shared_p95_us": 286750
+      "w2_clone_shared_p50_us": 267023,
+      "w2_clone_shared_p95_us": 290871
     },
     "ramdisk": {
       "label": "measured",
       "mount": "/Volumes/nodusbench",
-      "w3_context_read_p50_us": 5,
-      "w3_context_read_p95_us": 6,
-      "w4_append_ops_per_s": 88305.28904528737,
-      "w4_write_ops_per_s": 30981.127957436787
+      "w3_context_read_p50_us": 6,
+      "w3_context_read_p95_us": 7,
+      "w4_append_ops_per_s": 82812.49244336005,
+      "w4_write_ops_per_s": 34586.24663376385
     }
   },
   "meta": {
-    "host": "Mac",
+    "host": "Mac.attlocal.net",
     "label": "measured",
     "notes": [
       "cold-page cache control on macOS requires root; warm steady-state is the measured regime and is labeled as such",
@@ -56,8 +56,8 @@
       "nodusfs"
     ],
     "quick": false,
-    "ts": "epoch+1798497705088ms",
-    "wall_seconds": 21.326075334
+    "ts": "epoch+1798521711846ms",
+    "wall_seconds": 18.422679333
   },
   "nodusfs": {
     "store": {
@@ -67,7 +67,11 @@
         "chunks": 41744,
         "dedup_saved_bytes": 12228608,
         "disk_bytes": 28854897,
+        "group_sync_total_us": 1150157,
+        "group_syncs": 318,
         "logical_bytes": 40718336,
+        "publish_lock_hold_us": 1001078,
+        "publish_lock_holds": 850,
         "ram_bytes": 28489728,
         "ram_evictions": 0,
         "ram_hits": 51104,
@@ -77,65 +81,115 @@
     },
     "swarm": {
       "group_commit": true,
+      "head_registry": true,
       "label": "measured",
-      "s1_bus_roundtrip_p50_us": 6726,
-      "s1_bus_roundtrip_p95_us": 9020,
-      "s1_uds_pingpong_p50_us": 38,
-      "s1_uds_pingpong_p95_us": 64,
+      "publish_rebase": true,
+      "s1_bus_roundtrip_p50_us": 6198,
+      "s1_bus_roundtrip_p95_us": 7967,
+      "s1_uds_pingpong_p50_us": 40,
+      "s1_uds_pingpong_p95_us": 89,
       "s2_labels": "tokens row: 0 is arithmetic (the payload never enters a prompt); the words-in-prompt row is estimated at 4 chars/token; the LLM-path latency baseline is the published ~2.5 s/turn orchestration median, not measured here",
       "s2_tokens_per_message_fs_bus": 0,
-      "s2_tokens_per_message_words_in_prompt_est": 4096.0
+      "s2_tokens_per_message_words_in_prompt_est": 4096.0,
+      "sync_linger_us": 0
     },
     "swarm_scaling": {
       "group_commit": true,
+      "head_registry": true,
       "label": "measured",
-      "note": "each writer holds its own session; publishes rebase onto the moving head; message bodies share an 8 KiB prefix so cross-agent artifact overlap is priced in the dedup column",
+      "note": "each writer holds its own session; the publish path merges against the current head inside the namespace publish lock (publish-scoped rebase) or, behind the NODUSFS attribution toggles, the optimistic CAS loop; per-writer publish interval is the median across writers of each writer's own median op time; message bodies share an 8 KiB prefix so cross-agent artifact overlap is priced in the dedup columns",
+      "publish_rebase": true,
       "sweep": {
         "16": {
+          "batch_per_sync": 12.5,
+          "cas_attempts_per_publish": 0.0,
+          "group_sync_total_ms": 144.586,
+          "group_syncs": 32,
           "messages_total": 400,
-          "msgs_per_s": 207.80931389925772,
+          "msgs_per_s": 709.2424935547589,
+          "per_writer_publish_p50_ms": 18.091709,
+          "per_writer_publish_p95_ms": 29.04075,
+          "phase_adopt_ms": 5.841,
+          "phase_publish_ms": 190.605,
+          "phase_sync_wait_ms": 271.737,
+          "publish_hold_ms": 399.421,
+          "publish_holds": 400,
           "round_logical_bytes": 6553600,
           "round_stored_bytes": 1623117,
-          "wall_s": 1.9248415410000002,
+          "wall_s": 0.563982,
           "writers": 16
         },
         "2": {
+          "batch_per_sync": 0.9615384615384616,
+          "cas_attempts_per_publish": 0.0,
+          "group_sync_total_ms": 218.47,
+          "group_syncs": 52,
           "messages_total": 50,
-          "msgs_per_s": 143.6333786736032,
+          "msgs_per_s": 138.58792557521286,
+          "per_writer_publish_p50_ms": 13.008375,
+          "per_writer_publish_p95_ms": 14.181833,
+          "phase_adopt_ms": 9.994,
+          "phase_publish_ms": 59.874,
+          "phase_sync_wait_ms": 157.2,
+          "publish_hold_ms": 121.164,
+          "publish_holds": 50,
           "round_logical_bytes": 819200,
           "round_stored_bytes": 202842,
-          "wall_s": 0.3481085,
+          "wall_s": 0.360781791,
           "writers": 2
         },
         "4": {
+          "batch_per_sync": 2.6315789473684212,
+          "cas_attempts_per_publish": 0.0,
+          "group_sync_total_ms": 153.899,
+          "group_syncs": 38,
           "messages_total": 100,
-          "msgs_per_s": 170.38318539458297,
+          "msgs_per_s": 333.52070749027274,
+          "per_writer_publish_p50_ms": 9.339875,
+          "per_writer_publish_p95_ms": 15.196167,
+          "phase_adopt_ms": 7.184,
+          "phase_publish_ms": 52.505,
+          "phase_sync_wait_ms": 148.218,
+          "publish_hold_ms": 126.918,
+          "publish_holds": 100,
           "round_logical_bytes": 1638400,
           "round_stored_bytes": 406157,
-          "wall_s": 0.586912375,
+          "wall_s": 0.299831458,
           "writers": 4
         },
         "8": {
+          "batch_per_sync": 6.0606060606060606,
+          "cas_attempts_per_publish": 0.0,
+          "group_sync_total_ms": 135.185,
+          "group_syncs": 33,
           "messages_total": 200,
-          "msgs_per_s": 189.71657146723894,
+          "msgs_per_s": 576.3055572064309,
+          "per_writer_publish_p50_ms": 11.265292,
+          "per_writer_publish_p95_ms": 17.056208,
+          "phase_adopt_ms": 5.084,
+          "phase_publish_ms": 91.447,
+          "phase_sync_wait_ms": 180.118,
+          "publish_hold_ms": 193.226,
+          "publish_holds": 200,
           "round_logical_bytes": 3276800,
           "round_stored_bytes": 811683,
-          "wall_s": 1.0542041659999999,
+          "wall_s": 0.347038125,
           "writers": 8
         }
-      }
+      },
+      "sync_linger_us": 0
     },
     "w1": {
       "label": "measured",
-      "open_session_cold_us": 4330,
-      "open_session_warm_p50_us": 4,
+      "open_session_cold_us": 4754,
+      "open_session_warm_p50_us": 2,
       "open_session_warm_p95_us": 5,
       "seal_once_us_note": "seal is the once-per-tree cost, not per-session"
     },
     "w2": {
       "label": "measured",
-      "materialize_p50_us": 110282,
-      "materialize_p95_us": 125911
+      "materialize_p50_us": 108558,
+      "materialize_p95_us": 136926
     },
     "w3": {
       "label": "measured",
@@ -144,20 +198,20 @@
       "read_p95_ns": 625
     },
     "w4": {
-      "append_ops_per_s": 173770.84754923676,
+      "append_ops_per_s": 222298.44588933492,
       "append_path": "tail",
       "bytes_note": "appends count the appended bytes only on the tail path (the rechunk path counts the whole rewritten file, as before)",
       "bytes_written": 12800000,
       "label": "measured",
-      "write_ops_per_s": 21033.175404614038,
-      "write_ops_per_s_compression_level1": 26538.547898979254
+      "write_ops_per_s": 22508.816174338306,
+      "write_ops_per_s_compression_level1": 31259.515005623776
     },
     "w4b": {
       "append_path": "tail",
       "appends": 2400,
       "file": "ledger/main.log",
       "final_size_bytes": 1230848,
-      "growing_append_ops_per_s": 59818.76708137356,
+      "growing_append_ops_per_s": 74743.75272250226,
       "label": "measured"
     },
     "w5": {
@@ -184,7 +238,7 @@
           "hot_set_hit_rate": 0.75,
           "misses": 24000,
           "ram_bytes": 1048320,
-          "rss_kb": 99056,
+          "rss_kb": 98624,
           "store_chunks": 16000,
           "store_logical_bytes": 12288000
         },
@@ -198,7 +252,7 @@
           "hot_set_hit_rate": 0.0,
           "misses": 24000,
           "ram_bytes": 261888,
-          "rss_kb": 97232,
+          "rss_kb": 96784,
           "store_chunks": 16000,
           "store_logical_bytes": 12288000
         },
@@ -212,7 +266,7 @@
           "hot_set_hit_rate": 0.75,
           "misses": 24000,
           "ram_bytes": 4194048,
-          "rss_kb": 106368,
+          "rss_kb": 105920,
           "store_chunks": 16000,
           "store_logical_bytes": 12288000
         }
@@ -220,17 +274,17 @@
     },
     "w7": {
       "label": "measured",
-      "per_session_us": 8329,
-      "rss_after_kb": 106368,
-      "rss_before_kb": 106368,
-      "teardown_wall_us_total": 66639
+      "per_session_us": 8340,
+      "rss_after_kb": 105920,
+      "rss_before_kb": 105920,
+      "teardown_wall_us_total": 66720
     },
     "w8": {
       "journal_bytes_total": 1921024,
-      "journal_overhead_pct": 5.108170791465616,
+      "journal_overhead_pct": 8.10199376690014,
       "label": "measured",
-      "write_ops_per_s_no_journal": 20569.300647891832,
-      "write_ops_per_s_with_journal": 19518.585640187473
+      "write_ops_per_s_no_journal": 30257.220321332527,
+      "write_ops_per_s_with_journal": 27805.782216860924
     }
   }
 }
