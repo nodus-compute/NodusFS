@@ -113,20 +113,10 @@ fn main() {
         "pin" | "unpin" => {
             let [layer] = &a.rest[..] else { die("usage: nodusfs pin|unpin --store DIR LAYER") };
             let dir = a.req("store");
-            let path = PathBuf::from(&dir).join("pins").join(layer);
-            if layer.len() != 64 || !layer.bytes().all(|b| b.is_ascii_hexdigit()) {
-                die(format!("{layer:?} is not a layer id"));
-            }
-            if cmd == "pin" {
-                if !PathBuf::from(&dir).join("layers").join(format!("{layer}.json")).exists() {
-                    die(format!("layer {layer} is not in {dir}"));
-                }
-                std::fs::create_dir_all(path.parent().unwrap()).and_then(|_| std::fs::write(&path, b"")).unwrap_or_else(|e| die(e));
-            } else if let Err(e) = std::fs::remove_file(&path) {
-                if e.kind() != std::io::ErrorKind::NotFound {
-                    die(e);
-                }
-            }
+            let root = std::path::Path::new(&dir);
+            let layer = LayerId(layer.clone());
+            let r = if cmd == "pin" { nodusfs::gc::pin(root, &layer) } else { nodusfs::gc::unpin(root, &layer) };
+            r.unwrap_or_else(|e| die(e));
         }
         "serve" => {
             let dir = a.req("store");

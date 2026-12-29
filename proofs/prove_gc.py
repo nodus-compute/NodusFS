@@ -70,6 +70,11 @@ order(st, "nodusfs::gc::lock_store(", "std::mem::forget(lock);", "NodusStore::op
 assert 'let _lock = nodusfs::gc::lock_store(root).unwrap_or_else(|e| die(e));' in CLI
 rt = fn(SRC, "roots")
 assert 'out.extend(ids.iter().rev().take(keep_heads)' in rt and 'read_dir(&root.join("pins"))' in rt
+pn = fn(SRC, "pin")
+assert 'root.join("pins").join(&layer.0)' in pn and 'root.join("layers").join(format!("{}.json", layer.0)).exists()' in pn
+assert 'File::open(root.join("pins"))?.sync_all()?;' in pn
+assert "nodusfs::gc::pin(root, &layer)" in CLI and "nodusfs::gc::unpin(root, &layer)" in CLI
+print("Checked: pin writes the file roots() reads (pins/<id>), only for a layer in the store, and syncs it")
 print("Checked: gc reads roots, plans, prechecks, then copies (verified, synced), deletes dead layers, then segments "
       "and objects; every CLI store use holds the exclusive store lock and gc takes it too")
 

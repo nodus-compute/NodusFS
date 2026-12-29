@@ -62,6 +62,26 @@ pub fn lock_store(root: &Path) -> Result<File, FsError> {
     }
 }
 
+/// Keep `layer` (and every chunk it uses) through gc until it is unpinned. The layer must be in the store.
+pub fn pin(root: &Path, layer: &LayerId) -> Result<(), FsError> {
+    if !valid_id(&layer.0) || !root.join("layers").join(format!("{}.json", layer.0)).exists() {
+        return Err(FsError::NotFound(format!("layer {} is not in {}", layer.0, root.display())));
+    }
+    std::fs::create_dir_all(root.join("pins"))?;
+    let path = root.join("pins").join(&layer.0);
+    std::fs::write(&path, b"")?;
+    File::open(root.join("pins"))?.sync_all()?;
+    Ok(())
+}
+
+/// Stop keeping `layer` through gc. Unpinning a layer that is not pinned does nothing.
+pub fn unpin(root: &Path, layer: &LayerId) -> Result<(), FsError> {
+    match std::fs::remove_file(root.join("pins").join(&layer.0)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+
 fn valid_id(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
