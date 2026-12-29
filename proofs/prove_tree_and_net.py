@@ -167,6 +167,26 @@ for q in Q:
 s.add(Or(mismatch))
 proved("bounded: base + diff(desired, base) equals desired inside the prefixes and base outside them", s)
 
+# The index push writes: the old index outside the prefixes, the scan inside them, written only after the publish.
+pb = body(net, "pub fn push(")
+assert "entries: index.entries.iter().filter(|e| !inside(&e.path)).cloned().chain(desired.iter().cloned()).collect()," in pb
+assert "stats: index.stats.iter().filter(|(p, _)| !inside(p))" in pb and ".chain(stats.clone()).collect()," in pb
+assert pb.index('client.call("POST", "publish", &body)?') < pb.index("write_index(&opts.index, &local(report.layer.clone()))?;")
+assert pb.rstrip().endswith("write_index(&opts.index, &local(report.layer.clone()))?;\n    Ok(report)\n}")
+old = {q: Int(f"o_{q}") for q in Q}
+s = Solver()
+for q in Q:
+    s.add(old[q] >= 0, want[q] >= 0)
+    if not inside[q]:
+        s.add(want[q] == 0)
+local = {q: (want[q] if inside[q] else old[q]) for q in Q}
+again = []
+for q in Q:
+    again.append(And(want[q] != 0, want[q] != local[q]))                      # an upsert on the next push
+    again.append(And(local[q] != 0, want[q] == 0, BoolVal(inside[q])))        # a delete on the next push
+s.add(Or(again))
+proved("bounded: after a push, pushing the unchanged tree again sends no upserts and no deletes", s)
+
 # ---- 5. Materialize writes nothing through a symlink -----------------------------------------------------------------
 mb = body(posix, "pub fn materialize<")
 i_dirs, i_files, i_links = mb.index("for d in &dirs {"), mb.index("let results: Vec<Result<BTreeMap"), mb.index("if !links.is_empty() {")

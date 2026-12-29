@@ -598,6 +598,7 @@ pub fn pull(url: &str, token: &str, opts: &PullOptions) -> Result<Report, FsErro
         if bytes > opts.max_bytes {
             return Err(FsError::BadLayer(format!("head is {bytes} bytes, over the {}-byte restore limit", opts.max_bytes)));
         }
+        std::fs::create_dir_all(&opts.root)?;
         let stats = posix::materialize(&head.entries, &opts.root, &opts.materialize, || {
             Ok(NetFetch { client: Client::new(url, token)?, layer: layer.clone() })
         })?;
@@ -632,11 +633,20 @@ pub fn push(url: &str, token: &str, opts: &PushOptions) -> Result<Report, FsErro
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Index::default(),
         Err(e) => return Err(e.into()),
     };
-    let (desired, sources, _, skipped) = posix::scan(&opts.root, &opts.prefixes, &index.entries, &index.stats, opts.jobs)?;
+    let (desired, sources, stats, skipped) = posix::scan(&opts.root, &opts.prefixes, &index.entries, &index.stats, opts.jobs)?;
     let (upserts, deletes) = posix::diff(&desired, &index.entries, &opts.prefixes);
     let mut report = Report { upserts: upserts.len(), deletes: deletes.len(), skipped, ..Report::default() };
+    // After a successful push the disk matches the old index outside the prefixes and the scan inside them; the
+    // next push diffs against that, so it sends only what changed since this one.
+    let inside = |path: &str| posix::classify(path).is_ok_and(|(_, p)| opts.prefixes.iter().any(|pre| posix::under(pre, p)));
+    let local = |layer: Option<String>| Index {
+        layer,
+        entries: index.entries.iter().filter(|e| !inside(&e.path)).cloned().chain(desired.iter().cloned()).collect(),
+        stats: index.stats.iter().filter(|(p, _)| !inside(p)).map(|(p, s)| (p.clone(), *s)).chain(stats.clone()).collect(),
+    };
     if upserts.is_empty() && deletes.is_empty() {
-        report.layer = index.layer;
+        write_index(&opts.index, &local(index.layer.clone()))?;
+        report.layer = index.layer.clone();
         return Ok(report);
     }
     let mut want: Vec<Addr> = upserts.iter().flat_map(|e| e.chunks.iter().cloned()).collect();
@@ -695,5 +705,6 @@ pub fn push(url: &str, token: &str, opts: &PushOptions) -> Result<Report, FsErro
     let reply: serde_json::Value = serde_json::from_slice(&client.call("POST", "publish", &body)?)
         .map_err(|e| FsError::Corrupt(format!("publish reply: {e}")))?;
     report.layer = reply["layer"].as_str().map(str::to_owned);
+    write_index(&opts.index, &local(report.layer.clone()))?;
     Ok(report)
 }
