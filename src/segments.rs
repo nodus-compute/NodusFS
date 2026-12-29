@@ -27,8 +27,8 @@ type FrameIndex = (HashMap<Addr, (u64, u32)>, u64);
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
-const SEGMENT_MAX_BYTES: u64 = 4 * 1024 * 1024;
-const HEADER_LEN: u64 = 4 + 32;
+pub(crate) const SEGMENT_MAX_BYTES: u64 = 4 * 1024 * 1024;
+pub(crate) const HEADER_LEN: u64 = 4 + 32;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SegLoc {
@@ -244,7 +244,7 @@ impl SegmentStore {
 }
 
 /// Walk a segment's frames; returns (addr → (offset, len)), file end.
-fn scan_frames(path: &Path) -> Result<FrameIndex, FsError> {
+pub(crate) fn scan_frames(path: &Path) -> Result<FrameIndex, FsError> {
     let mut out = HashMap::new();
     let raw = std::fs::read(path)?;
     let mut off = 0usize;
@@ -260,7 +260,7 @@ fn scan_frames(path: &Path) -> Result<FrameIndex, FsError> {
     Ok((out, off as u64))
 }
 
-fn write_index_map(idx_path: &Path, map: &HashMap<Addr, (u64, u32)>) -> Result<(), FsError> {
+pub(crate) fn write_index_map(idx_path: &Path, map: &HashMap<Addr, (u64, u32)>) -> Result<(), FsError> {
     let tmp = idx_path.with_extension("tmp");
     std::fs::write(&tmp, serde_json::to_vec(&map).unwrap_or_default())?;
     std::fs::rename(&tmp, idx_path)?;

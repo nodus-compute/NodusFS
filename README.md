@@ -389,6 +389,28 @@ The mount fits workspaces that are read far more than written, and forks that sh
 under an open handle, the base layer is never written, every commit is a valid tree) over every
 sequence of up to 7 operations.
 
+## Garbage collection
+
+`nodusfs gc --store DIR [--keep-heads 16] [--keep-layers ID,ID] [--dry-run]` reclaims what nothing uses.
+It keeps:
+
+- every namespace head;
+- the last `--keep-heads` heads of each namespace's network history (16 is the window the service still
+  serves reads from);
+- every pinned layer (`nodusfs pin --store DIR LAYER`, undone with `unpin`);
+- any layers named with `--keep-layers`.
+
+Every other layer manifest, its pack, and every segment frame or loose object no kept layer uses are deleted.
+Live frames in partly dead segments are verified against their address and copied into new segments, which
+are synced before anything is deleted. Dead manifests go before dead chunks, so a crash at any point leaves
+every kept layer readable, and the next run finishes the job. Every command that opens a store holds its
+exclusive lock (`DIR/LOCK`), so gc refuses to run while `serve` or `mount` has the store open.
+
+In a run with 20 one-megabyte generations of one namespace, a second namespace and a pinned layer, keeping
+3 heads took the segments from 21.2 MB to 4.0 MB in 0.02 s. The kept heads, the pinned layer and the other
+namespace restored byte for byte. `proofs/prove_gc.py` checks the plan and every crash point exhaustively
+over a bounded store, each crash followed by a full rerun.
+
 ## Design doc
 
 [docs/nodusfs.md](docs/nodusfs.md) is the full design: architecture, the
@@ -418,8 +440,8 @@ monorepo's docs.
 - **CDC chunking**: content-defined chunking for shifted-insert edits, with
   its own bench.
 - **FUSE3 mount**: the Linux mount seam behind the same trait.
-- **`nodusfs-gc`**: content-addressed garbage collection of uncommitted
-  floating chunks (v0 reports zero-reference chunks; it does not reap them).
+- **`nodusfs-gc` for sessions**: `nodusfs gc` reclaims unreferenced layers and chunks offline; reaping
+  uncommitted floating chunks of live sessions online is still to come.
 - **Crates.io + git dependency**: the monorepo consumes NodusFS via a path
   dependency today; a git dependency or crates.io comes later.
 

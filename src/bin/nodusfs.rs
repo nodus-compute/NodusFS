@@ -11,6 +11,9 @@
 //!                [--jobs N] [--max-mib N]
 //!   nodusfs mount --store DIR --upper DIR [--layer ID | --ns NS] [--layer-out FILE] [--publish-ns NS] [--threads N]
 //!                MOUNTPOINT                     (Linux, built with --features mount; commits on unmount)
+//!   nodusfs gc --store DIR [--keep-heads 16] [--keep-layers ID,ID...] [--dry-run]
+//!                                                 reclaim layers and chunks no head, recent head or pin uses
+//!   nodusfs pin|unpin --store DIR LAYER             keep a layer (and its chunks) through gc
 //!   nodusfs push --url URL --token-file FILE --root DIR --index FILE [--jobs N] [--max-upload-mib N] PREFIX...
 
 use nodusfs::net;
@@ -64,14 +67,18 @@ impl Args {
     }
 }
 
+/// Open a store, holding its exclusive lock until the process exits: NodusFS's segment writer assumes one process,
+/// and `nodusfs gc` must not run while the store is in use.
 fn store(dir: &str) -> Arc<nodusfs::store::NodusStore> {
+    let lock = nodusfs::gc::lock_store(std::path::Path::new(dir)).unwrap_or_else(|e| die(e));
+    std::mem::forget(lock);
     nodusfs::store::NodusStore::open(StoreConfig::new(dir)).unwrap_or_else(|e| die(e))
 }
 
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    let Some(cmd) = argv.first() else { die("usage: nodusfs seal|materialize|serve|token|pull|push ...") };
-    let a = parse(&argv[1..], &["skip-existing"]);
+    let Some(cmd) = argv.first() else { die("usage: nodusfs seal|materialize|serve|token|pull|push|gc|pin|unpin ...") };
+    let a = parse(&argv[1..], &["skip-existing", "dry-run"]);
     let t = Instant::now();
     match cmd.as_str() {
         "seal" => {
@@ -84,6 +91,42 @@ fn main() {
             let stats = posix::materialize_layer(&store(dir), &LayerId(layer.clone()), std::path::Path::new(dest), &MaterializeOptions::default())
                 .unwrap_or_else(|e| die(e));
             eprintln!("nodusfs: wrote {} files in {:.2}s", stats.len(), t.elapsed().as_secs_f64());
+        }
+        "gc" => {
+            let dir = a.req("store");
+            let root = std::path::Path::new(&dir);
+            let _lock = nodusfs::gc::lock_store(root).unwrap_or_else(|e| die(e));
+            let opts = nodusfs::gc::GcOptions {
+                keep_heads: a.num("keep-heads", 16) as usize,
+                keep_layers: a.opts.get("keep-layers").map(|v| v.split(',').filter(|x| !x.is_empty()).map(|x| LayerId(x.to_owned())).collect()).unwrap_or_default(),
+                dry_run: a.flags.iter().any(|f| f == "dry-run"),
+            };
+            let r = nodusfs::gc::gc(root, &opts).unwrap_or_else(|e| die(e));
+            eprintln!(
+                "nodusfs: gc{} kept {} layers ({} roots) and {} chunks; deleted {} layers, {} segments, {} loose objects; \
+                 rewrote {} segments, dropped {} frames; segments {} -> {} bytes in {:.2}s",
+                if opts.dry_run { " (dry run)" } else { "" },
+                r.layers_kept, r.roots, r.live_chunks, r.layers_deleted, r.segments_deleted, r.objects_deleted,
+                r.segments_rewritten, r.frames_dropped, r.segment_bytes_before, r.segment_bytes_after, t.elapsed().as_secs_f64()
+            );
+        }
+        "pin" | "unpin" => {
+            let [layer] = &a.rest[..] else { die("usage: nodusfs pin|unpin --store DIR LAYER") };
+            let dir = a.req("store");
+            let path = PathBuf::from(&dir).join("pins").join(layer);
+            if layer.len() != 64 || !layer.bytes().all(|b| b.is_ascii_hexdigit()) {
+                die(format!("{layer:?} is not a layer id"));
+            }
+            if cmd == "pin" {
+                if !PathBuf::from(&dir).join("layers").join(format!("{layer}.json")).exists() {
+                    die(format!("layer {layer} is not in {dir}"));
+                }
+                std::fs::create_dir_all(path.parent().unwrap()).and_then(|_| std::fs::write(&path, b"")).unwrap_or_else(|e| die(e));
+            } else if let Err(e) = std::fs::remove_file(&path) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    die(e);
+                }
+            }
         }
         "serve" => {
             let dir = a.req("store");
