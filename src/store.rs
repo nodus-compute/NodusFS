@@ -1085,6 +1085,127 @@ fn walk_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), FsE
 /// overlay's upserts win per path; a delete removes the base entry; base
 /// entries the overlay never touched pass through (chunk lists are shared,
 /// not copied).
+// ---- tree primitives for POSIX trees and the network service (additive) ----
+impl NodusStore {
+    /// True when the store holds this chunk.
+    pub fn has_chunk(&self, addr: &Addr) -> bool {
+        self.segments.lock().unwrap().contains(addr) || self.object_path(addr).exists()
+    }
+
+    /// The stored form of one chunk (NKZ1 magic + zstd frame), for transfer without recompression.
+    pub fn get_stored(&self, addr: &Addr) -> Result<Vec<u8>, FsError> {
+        if let Some(b) = self.segments.lock().unwrap().get(addr)? {
+            return Ok(b);
+        }
+        let path = self.object_path(addr);
+        std::fs::read(&path).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                FsError::NotFound(format!("chunk {addr}"))
+            } else {
+                FsError::Io(e)
+            }
+        })
+    }
+
+    /// Store chunks that arrive already compressed. Each must decompress to bytes whose SHA-256 is its address, or
+    /// nothing in the batch is stored. Returns how many chunks were new.
+    pub fn put_stored(&self, items: Vec<(Addr, Vec<u8>)>) -> Result<u64, FsError> {
+        for (addr, stored) in &items {
+            if chunk::addr_of(&chunk::decompress(stored)?) != *addr {
+                return Err(FsError::Corrupt(format!("chunk {addr} does not match its address")));
+            }
+        }
+        let mut seg = self.segments.lock().unwrap();
+        let mut seen = std::collections::HashSet::new();
+        let batch: Vec<(Addr, Vec<u8>)> = items
+            .into_iter()
+            .filter(|(a, _)| !seg.contains(a) && seen.insert(a.clone()))
+            .collect();
+        if batch.is_empty() {
+            return Ok(0);
+        }
+        let bytes: u64 = batch.iter().map(|(_, s)| s.len() as u64).sum();
+        let fresh = seg.put_batch(&batch)?;
+        drop(seg);
+        let mut st = self.stats.lock().unwrap();
+        st.store.disk_bytes += bytes;
+        st.store.chunks += fresh;
+        Ok(fresh)
+    }
+
+    /// Seal entries whose chunks are already stored into a layer (no namespace). `from_floating` hands the chunks'
+    /// floating references (taken by put_chunks) to the layer, as seal_snapshot_dir does.
+    pub fn seal_entries(
+        &self,
+        entries: Vec<crate::layer::EntryManifest>,
+        from_floating: bool,
+    ) -> Result<LayerId, FsError> {
+        for e in &entries {
+            for c in &e.chunks {
+                if !self.has_chunk(c) {
+                    return Err(FsError::NotFound(format!("chunk {c} of {}", e.path)));
+                }
+            }
+        }
+        let manifest = LayerManifest::build(entries);
+        if from_floating {
+            for e in &manifest.entries {
+                for c in &e.chunks {
+                    self.transfer_floating_to_layer(c);
+                }
+            }
+        }
+        let id = manifest.layer.clone();
+        let mpath = self.cfg.root.join("layers").join(format!("{}.json", id.0));
+        self.sync_data()?;
+        if !mpath.exists() {
+            Self::write_manifest_atomically(&mpath, &manifest)?;
+        }
+        self.add_layer_to_cache(Arc::new(manifest));
+        Ok(id)
+    }
+
+    /// Merge a tree publish onto a namespace head. Upserts win per path, deletes remove, entries the publish never
+    /// touched pass through, and base entries that conflict with an upsert's file, symlink or directory are dropped
+    /// (crate::posix::resolve). Nothing moves unless every upsert chunk is stored, the merged tree is a valid POSIX
+    /// tree, and its logical size is at most `max_bytes`.
+    pub fn publish_tree(
+        &self,
+        ns: &str,
+        upserts: Vec<crate::layer::EntryManifest>,
+        deletes: &[String],
+        max_bytes: u64,
+    ) -> Result<LayerId, FsError> {
+        for e in &upserts {
+            for c in &e.chunks {
+                if !self.has_chunk(c) {
+                    return Err(FsError::NotFound(format!("chunk {c} of {}", e.path)));
+                }
+            }
+        }
+        self.sync_data()?;
+        let entry = self.swarm_publish_entry(ns);
+        let _guard = match &entry {
+            Some(e) => e.publish_lock.lock().unwrap(),
+            None => self.swarm_lock.lock().unwrap(),
+        };
+        let head = self.swarm_head_snapshot(ns)?;
+        let base = match &head {
+            Some(h) => Some(self.manifest_for(h)?),
+            None => None,
+        };
+        let merged = merge_overlay(base.as_deref(), &upserts, deletes);
+        let entries = crate::posix::resolve(&upserts, merged)?;
+        let total: u64 = entries.iter().map(|e| e.size).sum();
+        if total > max_bytes {
+            return Err(FsError::BadLayer(format!("tree of {total} bytes exceeds the {max_bytes}-byte limit")));
+        }
+        let manifest = LayerManifest::build(entries);
+        let bytes = serde_json::to_vec(&manifest).unwrap();
+        self.write_and_publish_head(ns, manifest, false, &bytes)
+    }
+}
+
 pub(crate) fn merge_overlay(
     base: Option<&crate::layer::LayerManifest>,
     upserts: &[crate::layer::EntryManifest],
