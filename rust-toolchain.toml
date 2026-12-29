@@ -1,0 +1,4 @@
+# Pinned toolchain for reproducible eval + bench receipts (docs/eval.md).
+# The suite records the toolchain it ran under in every results JSON.
+[toolchain]
+channel = "1.99.0"

@@ -279,6 +279,29 @@ let layer = session.commit()?;   // seals the overlay into a new layer
 (Drop the session handle, or the `Box<dyn AgentView + Send>`, and the
 teardown is the drop: journal record, overlay released, references released.)
 
+## Eval suite: `make eval`
+
+`nodusfs-bench` (above) is the quick head-to-head. `nodusfs-eval` is the full
+publishable benchmark AND evaluation suite: five correctness and durability
+checks (content equality, journal replay, drop release, crash consistency,
+RAM budget cap) run first and gate the timing rows, then the workload
+battery runs as alternating same-window A/B pairs against every registered
+baseline, and the report is generated from a schema-versioned JSON that
+refuses to omit any advertised row. Run it with `make eval` (full campaign)
+or `make eval-smoke` (short pipeline smoke, labeled smoke). Full protocol,
+workload list, schema, and receipts: [docs/eval.md](docs/eval.md).
+
+Contributors on Linux: the baselines are pluggable, and the same suite runs
+unmodified. For any mounted filesystem (ext4, overlayfs, JuiceFS, NFS, a
+btrfs or ZFS mount) the zero-code path is
+`nodusfs-eval --dir-baseline ext4=/mnt/ext4`; filesystem-native rows (ZFS or
+btrfs snapshot/clone materialization, a FUSE mount's session boot) are one
+`Backend` impl in `src/bin/nodusfs-eval/registry.rs` plus one line in the
+registry. Same workloads, same schema, same report. Row receipts land as
+`bench/results/eval.json` + the generated `eval-report.md` on your machine;
+open a PR with the JSON attached and the table carries it with your host
+specs and ambient load recorded per pair.
+
 ### Mount seam status
 
 v0 runs as an in-process library plus a UDS service (`nodusfsd`) and a thin

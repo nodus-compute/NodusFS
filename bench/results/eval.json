@@ -1,0 +1,4817 @@
+{
+  "ambient_start": {
+    "label": "measured",
+    "load_15m": 1.67,
+    "load_1m": 2.51,
+    "load_5m": 2.14,
+    "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.51 2.14 1.67 }",
+    "rss_kb": 1354752,
+    "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+  },
+  "eval": {
+    "checks": {
+      "E1": {
+        "evidence": {
+          "bytes_checked": 3264000,
+          "claim": "every committed file reads back and materializes byte-identical to its source body; dedup never loses a byte",
+          "files_checked": 1600,
+          "files_per_session": 200,
+          "logical_bytes": 3264000,
+          "mismatches": 0,
+          "sessions": 8,
+          "store_chunks": 1660,
+          "stored_bytes": 860360,
+          "stored_over_logical": 0.264
+        },
+        "id": "E1",
+        "ms": 372,
+        "status": "pass",
+        "title": "dedup verified by content equality"
+      },
+      "E2": {
+        "evidence": {
+          "bytes_verified": 74752,
+          "chunk_lists_equal": true,
+          "claim": "the journal alone reconstructs the session's committed state (paths, sizes, chunk lists), and the bytes match the scripted ops",
+          "journal_records": 59,
+          "manifest_entries": 34,
+          "mismatches": 0,
+          "model_entries": 34,
+          "ops_replayed": 56,
+          "paths_match": true,
+          "sizes_equal": true
+        },
+        "id": "E2",
+        "ms": 27,
+        "status": "pass",
+        "title": "replay of (open + ops) reconstructs a session exactly"
+      },
+      "E3": {
+        "evidence": {
+          "base_files_verified": 3,
+          "base_mismatches": 0,
+          "claim": "the drop journaled, the session count returned, the base layer's references stayed valid, and the uncommitted overlay is invisible",
+          "drop_record": {
+            "bytes": 0,
+            "chunks": [],
+            "op": "drop",
+            "path": "",
+            "seq": 6,
+            "session": "s-c0594e20-0019",
+            "ts": 1798523407909
+          },
+          "drop_record_found": true,
+          "sessions_open_after_drop": 0,
+          "sessions_open_before_drop": 1,
+          "uncommitted_invisible": true
+        },
+        "id": "E3",
+        "ms": 22,
+        "status": "pass",
+        "title": "drop releases everything (journal record, overlay, references)"
+      },
+      "E4": {
+        "evidence": {
+          "bytes_verified": 5980160,
+          "child_batches_done": 73,
+          "claim": "every published manifest materializes byte-exact after the kill, the journal never shows a committed publish whose data is missing (publish precedes record), and the recovered store accepts new durable writes",
+          "commit_records_at_most_manifests": true,
+          "crash_model": "SIGKILL of the writer process mid-write (process kill; page cache survives, so this proves recovery and ordering, not power loss; the metadata publish page-cache window is the documented known gap)",
+          "files_verified": 1460,
+          "journal_commit_records": 73,
+          "journal_records": 2045,
+          "journal_write_records": 1679,
+          "kill_after_ms": 2000,
+          "manifests_on_disk": 73,
+          "manifests_verified": 73,
+          "mismatches": 0,
+          "post_crash_write_roundtrip": true,
+          "raw_journal_bytes": 1104080,
+          "torn_tail_bytes": 0
+        },
+        "id": "E4",
+        "ms": 2292,
+        "status": "pass",
+        "title": "crash consistency: kill the writer mid-write, reopen, prove the durability point"
+      },
+      "E5": {
+        "evidence": {
+          "budget_bytes": 524288,
+          "claim": "resident bytes never exceeded the budget across the sweep and eviction was real (demotion to disk, never loss)",
+          "evictions": 2240,
+          "peak_ram_bytes": 524288,
+          "reads": 192,
+          "violations": 0,
+          "working_set_bytes": 6291456,
+          "working_set_files": 96
+        },
+        "id": "E5",
+        "ms": 99,
+        "status": "pass",
+        "title": "the RAM tier caps exactly at budget"
+      }
+    },
+    "summary": {
+      "failed": 0,
+      "passed": 5
+    }
+  },
+  "honesty_labels": {
+    "tokens_per_bus_message": {
+      "label": "arithmetic",
+      "note": "the payload never enters a prompt",
+      "value": 0
+    },
+    "vocabulary": [
+      "measured",
+      "replayed",
+      "published",
+      "estimated",
+      "arithmetic"
+    ],
+    "words_in_prompt_alternative_per_16kib_message": {
+      "label": "estimated",
+      "note": "estimated at 4 chars/token",
+      "value": 4096
+    }
+  },
+  "meta": {
+    "commit_sha": "912a3fef88b475ab84b916693ccb6cd93925beb4",
+    "host": {
+      "arch": "arm64",
+      "cores": 10,
+      "cpu": "Apple M5",
+      "hostname": "Mac.attlocal.net",
+      "label": "measured",
+      "mem_bytes": 17179869184,
+      "os": "macOS 26.5.1",
+      "toolchain": "rustc 1.99.0 (b940084d7 2026-09-28)"
+    },
+    "notes": [
+      "cold-page cache control on macOS requires root; the cold-open context row is a fresh-store first open, the paired rows are the warm steady-state regime",
+      "du rows measure apparent block usage; a clone's shared blocks may not show once",
+      "NodusFS v0/v1 is a purpose-shaped store, not a drop-in mount: unsupported cells carry stated reasons, never invented numbers",
+      "zero paid API spend; local-first CI via make verify"
+    ],
+    "order_rule": "alternating same-window pairs: pair 0 runs the baseline first, pair 1 NodusFS first, and so on; both sides of a pair run back to back",
+    "pairs": 5,
+    "run_kind": "full",
+    "scale": {
+      "append_files": 5000,
+      "big_tree_files": 2000,
+      "boot_opens_per_run": 10,
+      "bus_rounds_per_pair": 100,
+      "crash_window_ms": 2000,
+      "ctx_iters": 400,
+      "dedup_sessions": 8,
+      "growing_appends": 2400,
+      "kind": "full",
+      "large_seq_bytes": 268435456,
+      "materialize_ops_per_run": 2,
+      "pairs": 5,
+      "publish_scaling_ns": [
+        2,
+        4,
+        8,
+        16
+      ],
+      "scaling_msgs_per_writer": 25,
+      "scaling_reps": 3,
+      "small_writes": 5000,
+      "teardown_sessions_per_run": 8,
+      "transcripts_per_session": 200
+    },
+    "scale_note": "full scale: the publishable campaign",
+    "toolchain": "rustc 1.99.0 (b940084d7 2026-09-28)",
+    "ts_epoch_ms": 1798523517203,
+    "ts_iso": "2026-12-29T05:51:57Z",
+    "warmup_rule": "one untimed warmup run per side per workload before the timed pairs; fixtures are built before the timed window; content seeds are pair-scoped so no run dedups against an earlier run inside the store",
+    "worktree_dirty": true,
+    "write_path": {
+      "append_path": "tail",
+      "group_commit": true
+    }
+  },
+  "schema": "nodusfs-eval/1",
+  "timing": {
+    "W_APPENDS": {
+      "gate_status": "pass",
+      "gates": [
+        "E1",
+        "E2"
+      ],
+      "metric": "ops_per_s",
+      "order_rule": "alternating same-window pairs: pair 0 runs the baseline first, pair 1 NodusFS first, and so on; both sides of a pair run back to back",
+      "pairs": 5,
+      "rows": [
+        {
+          "ambient": [
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.8,
+              "load_5m": 2.08,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.80 2.08 1.62 }",
+              "rss_kb": 259392,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.8,
+              "load_5m": 2.08,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.80 2.08 1.62 }",
+              "rss_kb": 260208,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.8,
+              "load_5m": 2.08,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.80 2.08 1.62 }",
+              "rss_kb": 283840,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.74,
+              "load_5m": 2.08,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.74 2.08 1.62 }",
+              "rss_kb": 307488,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.74,
+              "load_5m": 2.08,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.74 2.08 1.62 }",
+              "rss_kb": 331344,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            }
+          ],
+          "baseline": "apfs",
+          "baseline_op": "open+append 512 B after N untimed creates",
+          "baseline_stats": {
+            "max_us": 753.29,
+            "median_us": 15.29,
+            "min_us": 12.75,
+            "n": 25000,
+            "ops_per_s": 59218.6,
+            "p95_us": 22.13
+          },
+          "baseline_title": "APFS: the device's root volume (the general-purpose filesystem row)",
+          "caveat": null,
+          "gate_status": "pass",
+          "gates": [
+            "E1",
+            "E2"
+          ],
+          "label": "measured",
+          "nodusfs": {
+            "max_us": 25393.21,
+            "median_us": 10.0,
+            "min_us": 2.79,
+            "n": 25000,
+            "ops_per_s": 83673.2,
+            "p95_us": 12.79
+          },
+          "nodusfs_op": "AgentView::append 512 B after N untimed creates (tail-only path: O(append) per op)",
+          "pair_medians_us": [
+            {
+              "baseline_us": 15.54,
+              "nodusfs_us": 3.38,
+              "pair": 0
+            },
+            {
+              "baseline_us": 15.13,
+              "nodusfs_us": 10.0,
+              "pair": 1
+            },
+            {
+              "baseline_us": 15.04,
+              "nodusfs_us": 10.04,
+              "pair": 2
+            },
+            {
+              "baseline_us": 15.75,
+              "nodusfs_us": 10.08,
+              "pair": 3
+            },
+            {
+              "baseline_us": 15.25,
+              "nodusfs_us": 11.25,
+              "pair": 4
+            }
+          ],
+          "ratio_direction": "baseline_median / nodusfs_median; above 1 means NodusFS faster",
+          "same_window_ratio": 1.529
+        },
+        {
+          "ambient": [
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.8,
+              "load_5m": 2.08,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.80 2.08 1.62 }",
+              "rss_kb": 259392,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.8,
+              "load_5m": 2.08,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.80 2.08 1.62 }",
+              "rss_kb": 260208,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.8,
+              "load_5m": 2.08,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.80 2.08 1.62 }",
+              "rss_kb": 283840,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.74,
+              "load_5m": 2.08,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.74 2.08 1.62 }",
+              "rss_kb": 307488,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.74,
+              "load_5m": 2.08,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.74 2.08 1.62 }",
+              "rss_kb": 331344,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            }
+          ],
+          "baseline": "tmpfs",
+          "baseline_op": "open+append 512 B after N untimed creates, on the RAM disk",
+          "baseline_stats": {
+            "max_us": 29.67,
+            "median_us": 10.92,
+            "min_us": 9.25,
+            "n": 25000,
+            "ops_per_s": 84860.3,
+            "p95_us": 15.29
+          },
+          "baseline_title": "tmpfs: a user-level RAM disk (hdiutil ram:// on macOS, /dev/shm on Linux); volatile, not durable, not deduped",
+          "caveat": null,
+          "gate_status": "pass",
+          "gates": [
+            "E1",
+            "E2"
+          ],
+          "label": "measured",
+          "nodusfs": {
+            "max_us": 25393.21,
+            "median_us": 10.0,
+            "min_us": 2.79,
+            "n": 25000,
+            "ops_per_s": 83673.2,
+            "p95_us": 12.79
+          },
+          "nodusfs_op": "AgentView::append 512 B after N untimed creates (tail-only path: O(append) per op)",
+          "pair_medians_us": [
+            {
+              "baseline_us": 10.96,
+              "nodusfs_us": 3.38,
+              "pair": 0
+            },
+            {
+              "baseline_us": 10.96,
+              "nodusfs_us": 10.0,
+              "pair": 1
+            },
+            {
+              "baseline_us": 10.92,
+              "nodusfs_us": 10.04,
+              "pair": 2
+            },
+            {
+              "baseline_us": 11.04,
+              "nodusfs_us": 10.08,
+              "pair": 3
+            },
+            {
+              "baseline_us": 10.79,
+              "nodusfs_us": 11.25,
+              "pair": 4
+            }
+          ],
+          "ratio_direction": "baseline_median / nodusfs_median; above 1 means NodusFS faster",
+          "same_window_ratio": 1.092
+        }
+      ],
+      "sides": [
+        {
+          "baseline": "apfs",
+          "family": "fs",
+          "status": "measured"
+        },
+        {
+          "baseline": "tmpfs",
+          "family": "fs",
+          "status": "measured"
+        },
+        {
+          "baseline": "git_worktree",
+          "family": "git",
+          "reason": "after the materialization lands, reads and writes are the underlying volume's rows (the apfs row carries them); this flow adds no distinct file-op path",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "git_clone_shared",
+          "family": "git",
+          "reason": "after the materialization lands, reads and writes are the underlying volume's rows (the apfs row carries them); this flow adds no distinct file-op path",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "cp_r",
+          "family": "copy",
+          "reason": "after the materialization lands, reads and writes are the underlying volume's rows (the apfs row carries them); this flow adds no distinct file-op path",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "cp_c",
+          "family": "copy",
+          "reason": "after the materialization lands, reads and writes are the underlying volume's rows (the apfs row carries them); this flow adds no distinct file-op path",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "journal_on",
+          "family": "control",
+          "reason": "this control's rows live in its own dedicated workload (W_JOURNAL); the head-to-head rows for this op stay clean",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "journal_off",
+          "family": "control",
+          "reason": "this control's rows live in its own dedicated workload (W_JOURNAL); the head-to-head rows for this op stay clean",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "uds_echo",
+          "family": "control",
+          "reason": "this control exists to price the bus row's transport floor; every other op is carried by the filesystem rows",
+          "status": "not_applicable"
+        }
+      ],
+      "subject_op": "AgentView::append after N untimed creates (tail-only path)",
+      "title": "appends (N appends after N creates)",
+      "wall_s": 6.3,
+      "warmup_rule": "one untimed warmup run per side per workload before the timed pairs; fixtures are built before the timed window; content seeds are pair-scoped so no run dedups against an earlier run inside the store",
+      "workload": "W_APPENDS"
+    },
+    "W_APPENDS_GROWING": {
+      "gate_status": "pass",
+      "gates": [
+        "E1",
+        "E2"
+      ],
+      "metric": "ops_per_s",
+      "order_rule": "alternating same-window pairs: pair 0 runs the baseline first, pair 1 NodusFS first, and so on; both sides of a pair run back to back",
+      "pairs": 5,
+      "rows": [
+        {
+          "ambient": [
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.74,
+              "load_5m": 2.08,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.74 2.08 1.62 }",
+              "rss_kb": 411408,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.74,
+              "load_5m": 2.08,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.74 2.08 1.62 }",
+              "rss_kb": 411504,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.74,
+              "load_5m": 2.08,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.74 2.08 1.62 }",
+              "rss_kb": 413200,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.74,
+              "load_5m": 2.08,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.74 2.08 1.62 }",
+              "rss_kb": 414864,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.74,
+              "load_5m": 2.08,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.74 2.08 1.62 }",
+              "rss_kb": 416528,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            }
+          ],
+          "baseline": "apfs",
+          "baseline_op": "one file appended N times; the syscall is O(append) by construction",
+          "baseline_stats": {
+            "max_us": 101.08,
+            "median_us": 15.21,
+            "min_us": 10.33,
+            "n": 12000,
+            "ops_per_s": 59622.6,
+            "p95_us": 28.58
+          },
+          "baseline_title": "APFS: the device's root volume (the general-purpose filesystem row)",
+          "caveat": null,
+          "gate_status": "pass",
+          "gates": [
+            "E1",
+            "E2"
+          ],
+          "label": "measured",
+          "nodusfs": {
+            "max_us": 6848.25,
+            "median_us": 10.04,
+            "min_us": 2.96,
+            "n": 12000,
+            "ops_per_s": 95550.4,
+            "p95_us": 12.38
+          },
+          "nodusfs_op": "one file appended N times through AgentView::append (the tail-only path's headline regime)",
+          "pair_medians_us": [
+            {
+              "baseline_us": 14.88,
+              "nodusfs_us": 3.5,
+              "pair": 0
+            },
+            {
+              "baseline_us": 15.25,
+              "nodusfs_us": 10.13,
+              "pair": 1
+            },
+            {
+              "baseline_us": 15.42,
+              "nodusfs_us": 10.21,
+              "pair": 2
+            },
+            {
+              "baseline_us": 15.23,
+              "nodusfs_us": 10.13,
+              "pair": 3
+            },
+            {
+              "baseline_us": 15.08,
+              "nodusfs_us": 10.25,
+              "pair": 4
+            }
+          ],
+          "ratio_direction": "baseline_median / nodusfs_median; above 1 means NodusFS faster",
+          "same_window_ratio": 1.514
+        },
+        {
+          "ambient": [
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.74,
+              "load_5m": 2.08,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.74 2.08 1.62 }",
+              "rss_kb": 411408,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.74,
+              "load_5m": 2.08,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.74 2.08 1.62 }",
+              "rss_kb": 411504,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.74,
+              "load_5m": 2.08,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.74 2.08 1.62 }",
+              "rss_kb": 413200,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.74,
+              "load_5m": 2.08,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.74 2.08 1.62 }",
+              "rss_kb": 414864,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.74,
+              "load_5m": 2.08,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.74 2.08 1.62 }",
+              "rss_kb": 416528,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            }
+          ],
+          "baseline": "tmpfs",
+          "baseline_op": "one file appended N times on the RAM disk",
+          "baseline_stats": {
+            "max_us": 20.0,
+            "median_us": 8.92,
+            "min_us": 7.71,
+            "n": 12000,
+            "ops_per_s": 111405.9,
+            "p95_us": 9.63
+          },
+          "baseline_title": "tmpfs: a user-level RAM disk (hdiutil ram:// on macOS, /dev/shm on Linux); volatile, not durable, not deduped",
+          "caveat": null,
+          "gate_status": "pass",
+          "gates": [
+            "E1",
+            "E2"
+          ],
+          "label": "measured",
+          "nodusfs": {
+            "max_us": 6848.25,
+            "median_us": 10.04,
+            "min_us": 2.96,
+            "n": 12000,
+            "ops_per_s": 95550.4,
+            "p95_us": 12.38
+          },
+          "nodusfs_op": "one file appended N times through AgentView::append (the tail-only path's headline regime)",
+          "pair_medians_us": [
+            {
+              "baseline_us": 8.83,
+              "nodusfs_us": 3.5,
+              "pair": 0
+            },
+            {
+              "baseline_us": 9.08,
+              "nodusfs_us": 10.13,
+              "pair": 1
+            },
+            {
+              "baseline_us": 8.79,
+              "nodusfs_us": 10.21,
+              "pair": 2
+            },
+            {
+              "baseline_us": 9.0,
+              "nodusfs_us": 10.13,
+              "pair": 3
+            },
+            {
+              "baseline_us": 8.83,
+              "nodusfs_us": 10.25,
+              "pair": 4
+            }
+          ],
+          "ratio_direction": "baseline_median / nodusfs_median; above 1 means NodusFS faster",
+          "same_window_ratio": 0.888
+        }
+      ],
+      "sides": [
+        {
+          "baseline": "apfs",
+          "family": "fs",
+          "status": "measured"
+        },
+        {
+          "baseline": "tmpfs",
+          "family": "fs",
+          "status": "measured"
+        },
+        {
+          "baseline": "git_worktree",
+          "family": "git",
+          "reason": "after the materialization lands, reads and writes are the underlying volume's rows (the apfs row carries them); this flow adds no distinct file-op path",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "git_clone_shared",
+          "family": "git",
+          "reason": "after the materialization lands, reads and writes are the underlying volume's rows (the apfs row carries them); this flow adds no distinct file-op path",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "cp_r",
+          "family": "copy",
+          "reason": "after the materialization lands, reads and writes are the underlying volume's rows (the apfs row carries them); this flow adds no distinct file-op path",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "cp_c",
+          "family": "copy",
+          "reason": "after the materialization lands, reads and writes are the underlying volume's rows (the apfs row carries them); this flow adds no distinct file-op path",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "journal_on",
+          "family": "control",
+          "reason": "this control's rows live in its own dedicated workload (W_JOURNAL); the head-to-head rows for this op stay clean",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "journal_off",
+          "family": "control",
+          "reason": "this control's rows live in its own dedicated workload (W_JOURNAL); the head-to-head rows for this op stay clean",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "uds_echo",
+          "family": "control",
+          "reason": "this control exists to price the bus row's transport floor; every other op is carried by the filesystem rows",
+          "status": "not_applicable"
+        }
+      ],
+      "subject_op": "AgentView::append on one growing file, N times",
+      "title": "growing-file appends (one file appended N times, the ledger shape)",
+      "wall_s": 0.7,
+      "warmup_rule": "one untimed warmup run per side per workload before the timed pairs; fixtures are built before the timed window; content seeds are pair-scoped so no run dedups against an earlier run inside the store",
+      "workload": "W_APPENDS_GROWING"
+    },
+    "W_BOOT": {
+      "context": {
+        "cold_first_open_us": 6500.0,
+        "label": "measured",
+        "note": "single-sample context row, not a paired comparison; baselines carry a stated not-applicable reason for this cell",
+        "op": "first open in a fresh store, including the one-time pack build"
+      },
+      "gate_status": "pass",
+      "gates": [
+        "E1"
+      ],
+      "metric": "time_per_op",
+      "order_rule": "alternating same-window pairs: pair 0 runs the baseline first, pair 1 NodusFS first, and so on; both sides of a pair run back to back",
+      "pairs": 5,
+      "rows": [
+        {
+          "ambient": [
+            {
+              "label": "measured",
+              "load_15m": 1.55,
+              "load_1m": 2.46,
+              "load_5m": 1.94,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.46 1.94 1.55 }",
+              "rss_kb": 116160,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.56,
+              "load_1m": 2.5,
+              "load_5m": 1.95,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.50 1.95 1.56 }",
+              "rss_kb": 116192,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.56,
+              "load_1m": 2.5,
+              "load_5m": 1.95,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.50 1.95 1.56 }",
+              "rss_kb": 116208,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.56,
+              "load_1m": 2.5,
+              "load_5m": 1.95,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.50 1.95 1.56 }",
+              "rss_kb": 116208,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.56,
+              "load_1m": 2.54,
+              "load_5m": 1.97,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.54 1.97 1.56 }",
+              "rss_kb": 116208,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            }
+          ],
+          "baseline": "apfs",
+          "baseline_op": "open the prepared session tree and stat its 10 context files (the session-open op on a plain FS)",
+          "baseline_stats": {
+            "max_us": 92.29,
+            "median_us": 20.98,
+            "min_us": 16.63,
+            "n": 50,
+            "ops_per_s": 35849.7,
+            "p95_us": 44.92
+          },
+          "baseline_title": "APFS: the device's root volume (the general-purpose filesystem row)",
+          "caveat": null,
+          "gate_status": "pass",
+          "gates": [
+            "E1"
+          ],
+          "label": "measured",
+          "nodusfs": {
+            "max_us": 20.08,
+            "median_us": 3.21,
+            "min_us": 1.88,
+            "n": 50,
+            "ops_per_s": 216955.5,
+            "p95_us": 17.83
+          },
+          "nodusfs_op": "open_session over the sealed fixture layer (COW view open; the handles' drop is untimed and priced by the teardown row)",
+          "pair_medians_us": [
+            {
+              "baseline_us": 16.88,
+              "nodusfs_us": 2.98,
+              "pair": 0
+            },
+            {
+              "baseline_us": 36.0,
+              "nodusfs_us": 3.65,
+              "pair": 1
+            },
+            {
+              "baseline_us": 18.69,
+              "nodusfs_us": 2.54,
+              "pair": 2
+            },
+            {
+              "baseline_us": 31.63,
+              "nodusfs_us": 3.73,
+              "pair": 3
+            },
+            {
+              "baseline_us": 17.06,
+              "nodusfs_us": 2.44,
+              "pair": 4
+            }
+          ],
+          "ratio_direction": "baseline_median / nodusfs_median; above 1 means NodusFS faster",
+          "same_window_ratio": 6.538
+        },
+        {
+          "ambient": [
+            {
+              "label": "measured",
+              "load_15m": 1.55,
+              "load_1m": 2.46,
+              "load_5m": 1.94,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.46 1.94 1.55 }",
+              "rss_kb": 116160,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.56,
+              "load_1m": 2.5,
+              "load_5m": 1.95,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.50 1.95 1.56 }",
+              "rss_kb": 116192,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.56,
+              "load_1m": 2.5,
+              "load_5m": 1.95,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.50 1.95 1.56 }",
+              "rss_kb": 116208,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.56,
+              "load_1m": 2.5,
+              "load_5m": 1.95,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.50 1.95 1.56 }",
+              "rss_kb": 116208,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.56,
+              "load_1m": 2.54,
+              "load_5m": 1.97,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.54 1.97 1.56 }",
+              "rss_kb": 116208,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            }
+          ],
+          "baseline": "tmpfs",
+          "baseline_op": "open the prepared session tree and stat its 10 context files (the session-open op on a plain FS)",
+          "baseline_stats": {
+            "max_us": 53.08,
+            "median_us": 11.15,
+            "min_us": 9.88,
+            "n": 50,
+            "ops_per_s": 61096.9,
+            "p95_us": 27.04
+          },
+          "baseline_title": "tmpfs: a user-level RAM disk (hdiutil ram:// on macOS, /dev/shm on Linux); volatile, not durable, not deduped",
+          "caveat": null,
+          "gate_status": "pass",
+          "gates": [
+            "E1"
+          ],
+          "label": "measured",
+          "nodusfs": {
+            "max_us": 20.08,
+            "median_us": 3.21,
+            "min_us": 1.88,
+            "n": 50,
+            "ops_per_s": 216955.5,
+            "p95_us": 17.83
+          },
+          "nodusfs_op": "open_session over the sealed fixture layer (COW view open; the handles' drop is untimed and priced by the teardown row)",
+          "pair_medians_us": [
+            {
+              "baseline_us": 10.1,
+              "nodusfs_us": 2.98,
+              "pair": 0
+            },
+            {
+              "baseline_us": 21.58,
+              "nodusfs_us": 3.65,
+              "pair": 1
+            },
+            {
+              "baseline_us": 11.13,
+              "nodusfs_us": 2.54,
+              "pair": 2
+            },
+            {
+              "baseline_us": 18.73,
+              "nodusfs_us": 3.73,
+              "pair": 3
+            },
+            {
+              "baseline_us": 9.92,
+              "nodusfs_us": 2.44,
+              "pair": 4
+            }
+          ],
+          "ratio_direction": "baseline_median / nodusfs_median; above 1 means NodusFS faster",
+          "same_window_ratio": 3.473
+        },
+        {
+          "ambient": [
+            {
+              "label": "measured",
+              "load_15m": 1.55,
+              "load_1m": 2.46,
+              "load_5m": 1.94,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.46 1.94 1.55 }",
+              "rss_kb": 116160,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.56,
+              "load_1m": 2.5,
+              "load_5m": 1.95,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.50 1.95 1.56 }",
+              "rss_kb": 116192,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.56,
+              "load_1m": 2.5,
+              "load_5m": 1.95,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.50 1.95 1.56 }",
+              "rss_kb": 116208,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.56,
+              "load_1m": 2.5,
+              "load_5m": 1.95,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.50 1.95 1.56 }",
+              "rss_kb": 116208,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.56,
+              "load_1m": 2.54,
+              "load_5m": 1.97,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.54 1.97 1.56 }",
+              "rss_kb": 116208,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            }
+          ],
+          "baseline": "git_worktree",
+          "baseline_op": "git worktree add of the committed fixture tree, then an untimed worktree remove",
+          "baseline_stats": {
+            "max_us": 51721.79,
+            "median_us": 34922.83,
+            "min_us": 33465.5,
+            "n": 50,
+            "ops_per_s": 28.0,
+            "p95_us": 39458.29
+          },
+          "baseline_title": "git worktree add: the agent session-boot flow today (repo + shared .git, checked-out tree per worktree)",
+          "caveat": null,
+          "gate_status": "pass",
+          "gates": [
+            "E1"
+          ],
+          "label": "measured",
+          "nodusfs": {
+            "max_us": 20.08,
+            "median_us": 3.21,
+            "min_us": 1.88,
+            "n": 50,
+            "ops_per_s": 216955.5,
+            "p95_us": 17.83
+          },
+          "nodusfs_op": "open_session over the sealed fixture layer (COW view open; the handles' drop is untimed and priced by the teardown row)",
+          "pair_medians_us": [
+            {
+              "baseline_us": 34263.63,
+              "nodusfs_us": 2.98,
+              "pair": 0
+            },
+            {
+              "baseline_us": 35814.5,
+              "nodusfs_us": 3.65,
+              "pair": 1
+            },
+            {
+              "baseline_us": 34839.33,
+              "nodusfs_us": 2.54,
+              "pair": 2
+            },
+            {
+              "baseline_us": 35675.21,
+              "nodusfs_us": 3.73,
+              "pair": 3
+            },
+            {
+              "baseline_us": 34280.56,
+              "nodusfs_us": 2.44,
+              "pair": 4
+            }
+          ],
+          "ratio_direction": "baseline_median / nodusfs_median; above 1 means NodusFS faster",
+          "same_window_ratio": 10882.778
+        },
+        {
+          "ambient": [
+            {
+              "label": "measured",
+              "load_15m": 1.55,
+              "load_1m": 2.46,
+              "load_5m": 1.94,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.46 1.94 1.55 }",
+              "rss_kb": 116160,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.56,
+              "load_1m": 2.5,
+              "load_5m": 1.95,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.50 1.95 1.56 }",
+              "rss_kb": 116192,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.56,
+              "load_1m": 2.5,
+              "load_5m": 1.95,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.50 1.95 1.56 }",
+              "rss_kb": 116208,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.56,
+              "load_1m": 2.5,
+              "load_5m": 1.95,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.50 1.95 1.56 }",
+              "rss_kb": 116208,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.56,
+              "load_1m": 2.54,
+              "load_5m": 1.97,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.54 1.97 1.56 }",
+              "rss_kb": 116208,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            }
+          ],
+          "baseline": "git_clone_shared",
+          "baseline_op": "git clone --shared of the committed fixture tree, then an untimed rm -rf",
+          "baseline_stats": {
+            "max_us": 108487.46,
+            "median_us": 43101.83,
+            "min_us": 41706.63,
+            "n": 50,
+            "ops_per_s": 22.2,
+            "p95_us": 51887.25
+          },
+          "baseline_title": "git clone --shared: checkout flow with object sharing (each clone still writes a full working tree)",
+          "caveat": null,
+          "gate_status": "pass",
+          "gates": [
+            "E1"
+          ],
+          "label": "measured",
+          "nodusfs": {
+            "max_us": 20.08,
+            "median_us": 3.21,
+            "min_us": 1.88,
+            "n": 50,
+            "ops_per_s": 216955.5,
+            "p95_us": 17.83
+          },
+          "nodusfs_op": "open_session over the sealed fixture layer (COW view open; the handles' drop is untimed and priced by the teardown row)",
+          "pair_medians_us": [
+            {
+              "baseline_us": 44509.33,
+              "nodusfs_us": 2.98,
+              "pair": 0
+            },
+            {
+              "baseline_us": 43372.69,
+              "nodusfs_us": 3.65,
+              "pair": 1
+            },
+            {
+              "baseline_us": 43013.06,
+              "nodusfs_us": 2.54,
+              "pair": 2
+            },
+            {
+              "baseline_us": 42943.25,
+              "nodusfs_us": 3.73,
+              "pair": 3
+            },
+            {
+              "baseline_us": 42617.35,
+              "nodusfs_us": 2.44,
+              "pair": 4
+            }
+          ],
+          "ratio_direction": "baseline_median / nodusfs_median; above 1 means NodusFS faster",
+          "same_window_ratio": 13431.547
+        },
+        {
+          "ambient": [
+            {
+              "label": "measured",
+              "load_15m": 1.55,
+              "load_1m": 2.46,
+              "load_5m": 1.94,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.46 1.94 1.55 }",
+              "rss_kb": 116160,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.56,
+              "load_1m": 2.5,
+              "load_5m": 1.95,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.50 1.95 1.56 }",
+              "rss_kb": 116192,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.56,
+              "load_1m": 2.5,
+              "load_5m": 1.95,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.50 1.95 1.56 }",
+              "rss_kb": 116208,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.56,
+              "load_1m": 2.5,
+              "load_5m": 1.95,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.50 1.95 1.56 }",
+              "rss_kb": 116208,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.56,
+              "load_1m": 2.54,
+              "load_5m": 1.97,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.54 1.97 1.56 }",
+              "rss_kb": 116208,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            }
+          ],
+          "baseline": "cp_r",
+          "baseline_op": "cp -R of the small session tree (the session-open equivalent in a copy-flow world)",
+          "baseline_stats": {
+            "max_us": 39634.67,
+            "median_us": 35276.42,
+            "min_us": 34133.0,
+            "n": 50,
+            "ops_per_s": 28.1,
+            "p95_us": 37785.0
+          },
+          "baseline_title": "cp -R: full tree copy (every byte rewritten)",
+          "caveat": null,
+          "gate_status": "pass",
+          "gates": [
+            "E1"
+          ],
+          "label": "measured",
+          "nodusfs": {
+            "max_us": 20.08,
+            "median_us": 3.21,
+            "min_us": 1.88,
+            "n": 50,
+            "ops_per_s": 216955.5,
+            "p95_us": 17.83
+          },
+          "nodusfs_op": "open_session over the sealed fixture layer (COW view open; the handles' drop is untimed and priced by the teardown row)",
+          "pair_medians_us": [
+            {
+              "baseline_us": 35946.19,
+              "nodusfs_us": 2.98,
+              "pair": 0
+            },
+            {
+              "baseline_us": 34963.15,
+              "nodusfs_us": 3.65,
+              "pair": 1
+            },
+            {
+              "baseline_us": 35647.65,
+              "nodusfs_us": 2.54,
+              "pair": 2
+            },
+            {
+              "baseline_us": 35327.31,
+              "nodusfs_us": 3.73,
+              "pair": 3
+            },
+            {
+              "baseline_us": 34664.73,
+              "nodusfs_us": 2.44,
+              "pair": 4
+            }
+          ],
+          "ratio_direction": "baseline_median / nodusfs_median; above 1 means NodusFS faster",
+          "same_window_ratio": 10992.963
+        },
+        {
+          "ambient": [
+            {
+              "label": "measured",
+              "load_15m": 1.55,
+              "load_1m": 2.46,
+              "load_5m": 1.94,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.46 1.94 1.55 }",
+              "rss_kb": 116160,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.56,
+              "load_1m": 2.5,
+              "load_5m": 1.95,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.50 1.95 1.56 }",
+              "rss_kb": 116192,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.56,
+              "load_1m": 2.5,
+              "load_5m": 1.95,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.50 1.95 1.56 }",
+              "rss_kb": 116208,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.56,
+              "load_1m": 2.5,
+              "load_5m": 1.95,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.50 1.95 1.56 }",
+              "rss_kb": 116208,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.56,
+              "load_1m": 2.54,
+              "load_5m": 1.97,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.54 1.97 1.56 }",
+              "rss_kb": 116208,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            }
+          ],
+          "baseline": "cp_c",
+          "baseline_op": "cp -c of the small session tree (the session-open equivalent in a copy-flow world)",
+          "baseline_stats": {
+            "max_us": 21664.83,
+            "median_us": 20306.56,
+            "min_us": 19411.96,
+            "n": 50,
+            "ops_per_s": 49.3,
+            "p95_us": 21305.25
+          },
+          "baseline_title": "cp -c: APFS clonefile (block-level COW clone, same volume)",
+          "caveat": null,
+          "gate_status": "pass",
+          "gates": [
+            "E1"
+          ],
+          "label": "measured",
+          "nodusfs": {
+            "max_us": 20.08,
+            "median_us": 3.21,
+            "min_us": 1.88,
+            "n": 50,
+            "ops_per_s": 216955.5,
+            "p95_us": 17.83
+          },
+          "nodusfs_op": "open_session over the sealed fixture layer (COW view open; the handles' drop is untimed and priced by the teardown row)",
+          "pair_medians_us": [
+            {
+              "baseline_us": 20274.79,
+              "nodusfs_us": 2.98,
+              "pair": 0
+            },
+            {
+              "baseline_us": 20033.52,
+              "nodusfs_us": 3.65,
+              "pair": 1
+            },
+            {
+              "baseline_us": 20302.33,
+              "nodusfs_us": 2.54,
+              "pair": 2
+            },
+            {
+              "baseline_us": 20575.85,
+              "nodusfs_us": 3.73,
+              "pair": 3
+            },
+            {
+              "baseline_us": 20013.58,
+              "nodusfs_us": 2.44,
+              "pair": 4
+            }
+          ],
+          "ratio_direction": "baseline_median / nodusfs_median; above 1 means NodusFS faster",
+          "same_window_ratio": 6328.003
+        }
+      ],
+      "sides": [
+        {
+          "baseline": "apfs",
+          "family": "fs",
+          "status": "measured"
+        },
+        {
+          "baseline": "tmpfs",
+          "family": "fs",
+          "status": "measured"
+        },
+        {
+          "baseline": "git_worktree",
+          "family": "git",
+          "status": "measured"
+        },
+        {
+          "baseline": "git_clone_shared",
+          "family": "git",
+          "status": "measured"
+        },
+        {
+          "baseline": "cp_r",
+          "family": "copy",
+          "status": "measured"
+        },
+        {
+          "baseline": "cp_c",
+          "family": "copy",
+          "status": "measured"
+        },
+        {
+          "baseline": "journal_on",
+          "family": "control",
+          "reason": "this control exists to isolate the journal's cost on the write paths; the other rows are the apfs/tmpfs/copy/git set",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "journal_off",
+          "family": "control",
+          "reason": "this control exists to isolate the journal's cost on the write paths; the other rows are the apfs/tmpfs/copy/git set",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "uds_echo",
+          "family": "control",
+          "reason": "this control exists to price the bus row's transport floor; every other op is carried by the filesystem rows",
+          "status": "not_applicable"
+        }
+      ],
+      "subject_op": "open_session over the sealed session-tree layer, repeated opens each timed",
+      "title": "session boot (warm open vs the session-open ops)",
+      "wall_s": 10.7,
+      "warmup_rule": "one untimed warmup run per side per workload before the timed pairs; fixtures are built before the timed window; content seeds are pair-scoped so no run dedups against an earlier run inside the store",
+      "workload": "W_BOOT"
+    },
+    "W_BUS": {
+      "gate_status": "pass",
+      "gates": [
+        "E4"
+      ],
+      "metric": "time_per_op",
+      "order_rule": "alternating same-window pairs: pair 0 runs the baseline first, pair 1 NodusFS first, and so on; both sides of a pair run back to back",
+      "pairs": 5,
+      "rows": [
+        {
+          "ambient": [
+            {
+              "label": "measured",
+              "load_15m": 1.66,
+              "load_1m": 2.58,
+              "load_5m": 2.13,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.58 2.13 1.66 }",
+              "rss_kb": 1016240,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.66,
+              "load_1m": 2.58,
+              "load_5m": 2.13,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.58 2.13 1.66 }",
+              "rss_kb": 1016288,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.66,
+              "load_1m": 2.58,
+              "load_5m": 2.13,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.58 2.13 1.66 }",
+              "rss_kb": 1030848,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.66,
+              "load_1m": 2.58,
+              "load_5m": 2.13,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.58 2.13 1.66 }",
+              "rss_kb": 1042336,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.66,
+              "load_1m": 2.58,
+              "load_5m": 2.13,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.58 2.13 1.66 }",
+              "rss_kb": 1051888,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            }
+          ],
+          "baseline": "uds_echo",
+          "baseline_op": "length-prefixed 16 KiB echo over a socketpair, one round per sample",
+          "baseline_stats": {
+            "max_us": 125.92,
+            "median_us": 35.9,
+            "min_us": 24.58,
+            "n": 500,
+            "ops_per_s": 23467.6,
+            "p95_us": 84.75
+          },
+          "baseline_title": "raw Unix-socket echo: same 16 KiB payload, length-prefixed pingpong; no durability, no dedup, no journal, no wake bus",
+          "caveat": null,
+          "gate_status": "pass",
+          "gates": [
+            "E4"
+          ],
+          "label": "measured",
+          "nodusfs": {
+            "max_us": 9346.5,
+            "median_us": 6716.85,
+            "min_us": 3773.04,
+            "n": 500,
+            "ops_per_s": 148.5,
+            "p95_us": 8478.96
+          },
+          "nodusfs_op": "writer publishes 16 KiB onto the namespace head, reader wakes on the bus generation and reads at the new head, per round",
+          "pair_medians_us": [
+            {
+              "baseline_us": 36.58,
+              "nodusfs_us": 6147.98,
+              "pair": 0
+            },
+            {
+              "baseline_us": 34.0,
+              "nodusfs_us": 7037.63,
+              "pair": 1
+            },
+            {
+              "baseline_us": 29.04,
+              "nodusfs_us": 7182.63,
+              "pair": 2
+            },
+            {
+              "baseline_us": 51.4,
+              "nodusfs_us": 6915.98,
+              "pair": 3
+            },
+            {
+              "baseline_us": 41.9,
+              "nodusfs_us": 6682.77,
+              "pair": 4
+            }
+          ],
+          "ratio_direction": "baseline_median / nodusfs_median; above 1 means NodusFS faster",
+          "same_window_ratio": 0.005
+        }
+      ],
+      "sides": [
+        {
+          "baseline": "apfs",
+          "family": "fs",
+          "reason": "a filesystem has no publish/wake bus; the swarm row is NodusFS against a raw socket echo",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "tmpfs",
+          "family": "fs",
+          "reason": "a filesystem has no publish/wake bus; the swarm row is NodusFS against a raw socket echo",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "git_worktree",
+          "family": "git",
+          "reason": "a filesystem has no publish/wake bus; the swarm row is NodusFS against a raw socket echo",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "git_clone_shared",
+          "family": "git",
+          "reason": "a filesystem has no publish/wake bus; the swarm row is NodusFS against a raw socket echo",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "cp_r",
+          "family": "copy",
+          "reason": "a filesystem has no publish/wake bus; the swarm row is NodusFS against a raw socket echo",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "cp_c",
+          "family": "copy",
+          "reason": "a filesystem has no publish/wake bus; the swarm row is NodusFS against a raw socket echo",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "journal_on",
+          "family": "control",
+          "reason": "this control exists to isolate the journal's cost on the write paths; the other rows are the apfs/tmpfs/copy/git set",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "journal_off",
+          "family": "control",
+          "reason": "this control exists to isolate the journal's cost on the write paths; the other rows are the apfs/tmpfs/copy/git set",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "uds_echo",
+          "family": "control",
+          "status": "measured"
+        }
+      ],
+      "subject_op": "publish, wake on the bus generation, read at the new head",
+      "title": "swarm bus roundtrip (publish, wake, read at the head)",
+      "wall_s": 4.3,
+      "warmup_rule": "one untimed warmup run per side per workload before the timed pairs; fixtures are built before the timed window; content seeds are pair-scoped so no run dedups against an earlier run inside the store",
+      "workload": "W_BUS"
+    },
+    "W_CTX_READS": {
+      "gate_status": "pass",
+      "gates": [
+        "E1"
+      ],
+      "metric": "time_per_op",
+      "order_rule": "alternating same-window pairs: pair 0 runs the baseline first, pair 1 NodusFS first, and so on; both sides of a pair run back to back",
+      "pairs": 5,
+      "rows": [
+        {
+          "ambient": [
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.87,
+              "load_5m": 2.09,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.87 2.09 1.62 }",
+              "rss_kb": 116528,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.87,
+              "load_5m": 2.09,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.87 2.09 1.62 }",
+              "rss_kb": 116656,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.87,
+              "load_5m": 2.09,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.87 2.09 1.62 }",
+              "rss_kb": 116656,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.87,
+              "load_5m": 2.09,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.87 2.09 1.62 }",
+              "rss_kb": 116656,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.87,
+              "load_5m": 2.09,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.87 2.09 1.62 }",
+              "rss_kb": 116656,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            }
+          ],
+          "baseline": "apfs",
+          "baseline_op": "std::fs::read of the 10 context files, warm page cache",
+          "baseline_stats": {
+            "max_us": 34.92,
+            "median_us": 8.46,
+            "min_us": 7.71,
+            "n": 20000,
+            "ops_per_s": 112424.3,
+            "p95_us": 10.92
+          },
+          "baseline_title": "APFS: the device's root volume (the general-purpose filesystem row)",
+          "caveat": null,
+          "gate_status": "pass",
+          "gates": [
+            "E1"
+          ],
+          "label": "measured",
+          "nodusfs": {
+            "max_us": 13.0,
+            "median_us": 0.46,
+            "min_us": 0.33,
+            "n": 20000,
+            "ops_per_s": 2092774.6,
+            "p95_us": 0.75
+          },
+          "nodusfs_op": "AgentView::read of the 10 context files after one untimed warm pass (the steady-state agent regime)",
+          "pair_medians_us": [
+            {
+              "baseline_us": 8.38,
+              "nodusfs_us": 0.42,
+              "pair": 0
+            },
+            {
+              "baseline_us": 9.29,
+              "nodusfs_us": 0.5,
+              "pair": 1
+            },
+            {
+              "baseline_us": 8.33,
+              "nodusfs_us": 0.46,
+              "pair": 2
+            },
+            {
+              "baseline_us": 9.33,
+              "nodusfs_us": 0.46,
+              "pair": 3
+            },
+            {
+              "baseline_us": 8.33,
+              "nodusfs_us": 0.46,
+              "pair": 4
+            }
+          ],
+          "ratio_direction": "baseline_median / nodusfs_median; above 1 means NodusFS faster",
+          "same_window_ratio": 18.467
+        },
+        {
+          "ambient": [
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.87,
+              "load_5m": 2.09,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.87 2.09 1.62 }",
+              "rss_kb": 116528,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.87,
+              "load_5m": 2.09,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.87 2.09 1.62 }",
+              "rss_kb": 116656,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.87,
+              "load_5m": 2.09,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.87 2.09 1.62 }",
+              "rss_kb": 116656,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.87,
+              "load_5m": 2.09,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.87 2.09 1.62 }",
+              "rss_kb": 116656,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.87,
+              "load_5m": 2.09,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.87 2.09 1.62 }",
+              "rss_kb": 116656,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            }
+          ],
+          "baseline": "tmpfs",
+          "baseline_op": "std::fs::read of the 10 context files from the RAM disk",
+          "baseline_stats": {
+            "max_us": 24.04,
+            "median_us": 6.17,
+            "min_us": 5.67,
+            "n": 20000,
+            "ops_per_s": 161284.0,
+            "p95_us": 6.5
+          },
+          "baseline_title": "tmpfs: a user-level RAM disk (hdiutil ram:// on macOS, /dev/shm on Linux); volatile, not durable, not deduped",
+          "caveat": null,
+          "gate_status": "pass",
+          "gates": [
+            "E1"
+          ],
+          "label": "measured",
+          "nodusfs": {
+            "max_us": 13.0,
+            "median_us": 0.46,
+            "min_us": 0.33,
+            "n": 20000,
+            "ops_per_s": 2092774.6,
+            "p95_us": 0.75
+          },
+          "nodusfs_op": "AgentView::read of the 10 context files after one untimed warm pass (the steady-state agent regime)",
+          "pair_medians_us": [
+            {
+              "baseline_us": 6.21,
+              "nodusfs_us": 0.42,
+              "pair": 0
+            },
+            {
+              "baseline_us": 6.13,
+              "nodusfs_us": 0.5,
+              "pair": 1
+            },
+            {
+              "baseline_us": 6.17,
+              "nodusfs_us": 0.46,
+              "pair": 2
+            },
+            {
+              "baseline_us": 6.13,
+              "nodusfs_us": 0.46,
+              "pair": 3
+            },
+            {
+              "baseline_us": 6.17,
+              "nodusfs_us": 0.46,
+              "pair": 4
+            }
+          ],
+          "ratio_direction": "baseline_median / nodusfs_median; above 1 means NodusFS faster",
+          "same_window_ratio": 13.463
+        }
+      ],
+      "sides": [
+        {
+          "baseline": "apfs",
+          "family": "fs",
+          "status": "measured"
+        },
+        {
+          "baseline": "tmpfs",
+          "family": "fs",
+          "status": "measured"
+        },
+        {
+          "baseline": "git_worktree",
+          "family": "git",
+          "reason": "after the materialization lands, reads and writes are the underlying volume's rows (the apfs row carries them); this flow adds no distinct file-op path",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "git_clone_shared",
+          "family": "git",
+          "reason": "after the materialization lands, reads and writes are the underlying volume's rows (the apfs row carries them); this flow adds no distinct file-op path",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "cp_r",
+          "family": "copy",
+          "reason": "after the materialization lands, reads and writes are the underlying volume's rows (the apfs row carries them); this flow adds no distinct file-op path",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "cp_c",
+          "family": "copy",
+          "reason": "after the materialization lands, reads and writes are the underlying volume's rows (the apfs row carries them); this flow adds no distinct file-op path",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "journal_on",
+          "family": "control",
+          "reason": "this control exists to isolate the journal's cost on the write paths; the other rows are the apfs/tmpfs/copy/git set",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "journal_off",
+          "family": "control",
+          "reason": "this control exists to isolate the journal's cost on the write paths; the other rows are the apfs/tmpfs/copy/git set",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "uds_echo",
+          "family": "control",
+          "reason": "this control exists to price the bus row's transport floor; every other op is carried by the filesystem rows",
+          "status": "not_applicable"
+        }
+      ],
+      "subject_op": "AgentView::read over the 10 context files after a warm pass",
+      "title": "first-token context reads (p50/p95)",
+      "wall_s": 0.6,
+      "warmup_rule": "one untimed warmup run per side per workload before the timed pairs; fixtures are built before the timed window; content seeds are pair-scoped so no run dedups against an earlier run inside the store",
+      "workload": "W_CTX_READS"
+    },
+    "W_DEDUP": {
+      "gate_status": "pass",
+      "gates": [
+        "E1"
+      ],
+      "metric": "bytes",
+      "order_rule": "alternating same-window pairs: pair 0 runs the baseline first, pair 1 NodusFS first, and so on; both sides of a pair run back to back",
+      "pairs": 5,
+      "rows": [
+        {
+          "ambient": [
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.68,
+              "load_5m": 2.08,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.68 2.08 1.62 }",
+              "rss_kb": 420544,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.68,
+              "load_5m": 2.08,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.68 2.08 1.62 }",
+              "rss_kb": 420544,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.68,
+              "load_5m": 2.08,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.68 2.08 1.62 }",
+              "rss_kb": 420544,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.64,
+              "load_1m": 2.78,
+              "load_5m": 2.11,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.78 2.11 1.64 }",
+              "rss_kb": 420544,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.64,
+              "load_1m": 2.78,
+              "load_5m": 2.11,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.78 2.11 1.64 }",
+              "rss_kb": 420592,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            }
+          ],
+          "baseline": "apfs",
+          "baseline_bytes_median": 6553600.0,
+          "baseline_extras": null,
+          "baseline_op": "8 independent trees on the volume; du -sk sums apparent block usage (any block sharing a clonefile hides stays hidden)",
+          "baseline_title": "APFS: the device's root volume (the general-purpose filesystem row)",
+          "caveat": null,
+          "gate_status": "pass",
+          "gates": [
+            "E1"
+          ],
+          "label": "measured",
+          "nodusfs_bytes_median": 860360.0,
+          "nodusfs_extras": {
+            "chunks": 1660,
+            "dedup_saved_bytes": 2426880,
+            "logical_bytes": 3264000,
+            "segments_du_bytes": 921600
+          },
+          "nodusfs_op": "8 sessions x 200 transcript files (93.4% shared bodies) through one fresh store; the value is physical bytes stored (compressed, deduped); du of the segments dir is in the extras",
+          "ratio_direction": "nodusfs_bytes / baseline_bytes; below 1 means NodusFS stores less",
+          "same_window_ratio": 0.131
+        },
+        {
+          "ambient": [
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.68,
+              "load_5m": 2.08,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.68 2.08 1.62 }",
+              "rss_kb": 420544,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.68,
+              "load_5m": 2.08,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.68 2.08 1.62 }",
+              "rss_kb": 420544,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.68,
+              "load_5m": 2.08,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.68 2.08 1.62 }",
+              "rss_kb": 420544,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.64,
+              "load_1m": 2.78,
+              "load_5m": 2.11,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.78 2.11 1.64 }",
+              "rss_kb": 420544,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.64,
+              "load_1m": 2.78,
+              "load_5m": 2.11,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.78 2.11 1.64 }",
+              "rss_kb": 420592,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            }
+          ],
+          "baseline": "tmpfs",
+          "baseline_bytes_median": 6553600.0,
+          "baseline_extras": null,
+          "baseline_op": "8 independent trees on the RAM disk; du -sk sums apparent block usage",
+          "baseline_title": "tmpfs: a user-level RAM disk (hdiutil ram:// on macOS, /dev/shm on Linux); volatile, not durable, not deduped",
+          "caveat": null,
+          "gate_status": "pass",
+          "gates": [
+            "E1"
+          ],
+          "label": "measured",
+          "nodusfs_bytes_median": 860360.0,
+          "nodusfs_extras": {
+            "chunks": 1660,
+            "dedup_saved_bytes": 2426880,
+            "logical_bytes": 3264000,
+            "segments_du_bytes": 921600
+          },
+          "nodusfs_op": "8 sessions x 200 transcript files (93.4% shared bodies) through one fresh store; the value is physical bytes stored (compressed, deduped); du of the segments dir is in the extras",
+          "ratio_direction": "nodusfs_bytes / baseline_bytes; below 1 means NodusFS stores less",
+          "same_window_ratio": 0.131
+        },
+        {
+          "ambient": [
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.68,
+              "load_5m": 2.08,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.68 2.08 1.62 }",
+              "rss_kb": 420544,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.68,
+              "load_5m": 2.08,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.68 2.08 1.62 }",
+              "rss_kb": 420544,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.68,
+              "load_5m": 2.08,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.68 2.08 1.62 }",
+              "rss_kb": 420544,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.64,
+              "load_1m": 2.78,
+              "load_5m": 2.11,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.78 2.11 1.64 }",
+              "rss_kb": 420544,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.64,
+              "load_1m": 2.78,
+              "load_5m": 2.11,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.78 2.11 1.64 }",
+              "rss_kb": 420592,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            }
+          ],
+          "baseline": "git_worktree",
+          "baseline_bytes_median": 8777728.0,
+          "baseline_extras": null,
+          "baseline_op": "repo (with the shared .git) plus 8 worktrees, du -sk summed; the .git sharing is git's dedup model and is counted once",
+          "baseline_title": "git worktree add: the agent session-boot flow today (repo + shared .git, checked-out tree per worktree)",
+          "caveat": null,
+          "gate_status": "pass",
+          "gates": [
+            "E1"
+          ],
+          "label": "measured",
+          "nodusfs_bytes_median": 860360.0,
+          "nodusfs_extras": {
+            "chunks": 1660,
+            "dedup_saved_bytes": 2426880,
+            "logical_bytes": 3264000,
+            "segments_du_bytes": 921600
+          },
+          "nodusfs_op": "8 sessions x 200 transcript files (93.4% shared bodies) through one fresh store; the value is physical bytes stored (compressed, deduped); du of the segments dir is in the extras",
+          "ratio_direction": "nodusfs_bytes / baseline_bytes; below 1 means NodusFS stores less",
+          "same_window_ratio": 0.098
+        },
+        {
+          "ambient": [
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.68,
+              "load_5m": 2.08,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.68 2.08 1.62 }",
+              "rss_kb": 420544,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.68,
+              "load_5m": 2.08,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.68 2.08 1.62 }",
+              "rss_kb": 420544,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.68,
+              "load_5m": 2.08,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.68 2.08 1.62 }",
+              "rss_kb": 420544,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.64,
+              "load_1m": 2.78,
+              "load_5m": 2.11,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.78 2.11 1.64 }",
+              "rss_kb": 420544,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.64,
+              "load_1m": 2.78,
+              "load_5m": 2.11,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.78 2.11 1.64 }",
+              "rss_kb": 420592,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            }
+          ],
+          "baseline": "git_clone_shared",
+          "baseline_bytes_median": 9793536.0,
+          "baseline_extras": null,
+          "baseline_op": "source repo (with the shared objects) plus 8 shared clones, du -sk summed",
+          "baseline_title": "git clone --shared: checkout flow with object sharing (each clone still writes a full working tree)",
+          "caveat": null,
+          "gate_status": "pass",
+          "gates": [
+            "E1"
+          ],
+          "label": "measured",
+          "nodusfs_bytes_median": 860360.0,
+          "nodusfs_extras": {
+            "chunks": 1660,
+            "dedup_saved_bytes": 2426880,
+            "logical_bytes": 3264000,
+            "segments_du_bytes": 921600
+          },
+          "nodusfs_op": "8 sessions x 200 transcript files (93.4% shared bodies) through one fresh store; the value is physical bytes stored (compressed, deduped); du of the segments dir is in the extras",
+          "ratio_direction": "nodusfs_bytes / baseline_bytes; below 1 means NodusFS stores less",
+          "same_window_ratio": 0.088
+        },
+        {
+          "ambient": [
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.68,
+              "load_5m": 2.08,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.68 2.08 1.62 }",
+              "rss_kb": 420544,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.68,
+              "load_5m": 2.08,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.68 2.08 1.62 }",
+              "rss_kb": 420544,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.68,
+              "load_5m": 2.08,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.68 2.08 1.62 }",
+              "rss_kb": 420544,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.64,
+              "load_1m": 2.78,
+              "load_5m": 2.11,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.78 2.11 1.64 }",
+              "rss_kb": 420544,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.64,
+              "load_1m": 2.78,
+              "load_5m": 2.11,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.78 2.11 1.64 }",
+              "rss_kb": 420592,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            }
+          ],
+          "baseline": "cp_r",
+          "baseline_bytes_median": 6881280.0,
+          "baseline_extras": null,
+          "baseline_op": "8 copies of the same session trees, du -sk summed; apparent block usage (a clone's shared blocks may or may not show once, so this row is an upper bound on the copies' disk use)",
+          "baseline_title": "cp -R: full tree copy (every byte rewritten)",
+          "caveat": null,
+          "gate_status": "pass",
+          "gates": [
+            "E1"
+          ],
+          "label": "measured",
+          "nodusfs_bytes_median": 860360.0,
+          "nodusfs_extras": {
+            "chunks": 1660,
+            "dedup_saved_bytes": 2426880,
+            "logical_bytes": 3264000,
+            "segments_du_bytes": 921600
+          },
+          "nodusfs_op": "8 sessions x 200 transcript files (93.4% shared bodies) through one fresh store; the value is physical bytes stored (compressed, deduped); du of the segments dir is in the extras",
+          "ratio_direction": "nodusfs_bytes / baseline_bytes; below 1 means NodusFS stores less",
+          "same_window_ratio": 0.125
+        },
+        {
+          "ambient": [
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.68,
+              "load_5m": 2.08,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.68 2.08 1.62 }",
+              "rss_kb": 420544,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.68,
+              "load_5m": 2.08,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.68 2.08 1.62 }",
+              "rss_kb": 420544,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.68,
+              "load_5m": 2.08,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.68 2.08 1.62 }",
+              "rss_kb": 420544,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.64,
+              "load_1m": 2.78,
+              "load_5m": 2.11,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.78 2.11 1.64 }",
+              "rss_kb": 420544,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.64,
+              "load_1m": 2.78,
+              "load_5m": 2.11,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.78 2.11 1.64 }",
+              "rss_kb": 420592,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            }
+          ],
+          "baseline": "cp_c",
+          "baseline_bytes_median": 6881280.0,
+          "baseline_extras": null,
+          "baseline_op": "8 copies of the same session trees, du -sk summed; apparent block usage (a clone's shared blocks may or may not show once, so this row is an upper bound on the copies' disk use)",
+          "baseline_title": "cp -c: APFS clonefile (block-level COW clone, same volume)",
+          "caveat": null,
+          "gate_status": "pass",
+          "gates": [
+            "E1"
+          ],
+          "label": "measured",
+          "nodusfs_bytes_median": 860360.0,
+          "nodusfs_extras": {
+            "chunks": 1660,
+            "dedup_saved_bytes": 2426880,
+            "logical_bytes": 3264000,
+            "segments_du_bytes": 921600
+          },
+          "nodusfs_op": "8 sessions x 200 transcript files (93.4% shared bodies) through one fresh store; the value is physical bytes stored (compressed, deduped); du of the segments dir is in the extras",
+          "ratio_direction": "nodusfs_bytes / baseline_bytes; below 1 means NodusFS stores less",
+          "same_window_ratio": 0.125
+        }
+      ],
+      "sides": [
+        {
+          "baseline": "apfs",
+          "family": "fs",
+          "status": "measured"
+        },
+        {
+          "baseline": "tmpfs",
+          "family": "fs",
+          "status": "measured"
+        },
+        {
+          "baseline": "git_worktree",
+          "family": "git",
+          "status": "measured"
+        },
+        {
+          "baseline": "git_clone_shared",
+          "family": "git",
+          "status": "measured"
+        },
+        {
+          "baseline": "cp_r",
+          "family": "copy",
+          "status": "measured"
+        },
+        {
+          "baseline": "cp_c",
+          "family": "copy",
+          "status": "measured"
+        },
+        {
+          "baseline": "journal_on",
+          "family": "control",
+          "reason": "this control exists to isolate the journal's cost on the write paths; the other rows are the apfs/tmpfs/copy/git set",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "journal_off",
+          "family": "control",
+          "reason": "this control exists to isolate the journal's cost on the write paths; the other rows are the apfs/tmpfs/copy/git set",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "uds_echo",
+          "family": "control",
+          "reason": "this control exists to price the bus row's transport floor; every other op is carried by the filesystem rows",
+          "status": "not_applicable"
+        }
+      ],
+      "subject_op": "8 sessions commit the 90%-shared transcript shape; physical bytes stored",
+      "title": "dedup ratio (8 concurrent sessions, 90% shared)",
+      "wall_s": 11.9,
+      "warmup_rule": "one untimed warmup run per side per workload before the timed pairs; fixtures are built before the timed window; content seeds are pair-scoped so no run dedups against an earlier run inside the store",
+      "workload": "W_DEDUP"
+    },
+    "W_JOURNAL": {
+      "context": {
+        "journal_bytes_per_op": 419.43,
+        "journal_bytes_this_workload": 10485760,
+        "note": "the journal dir's du delta across this workload's pairs on the journal-on control store (each timed write journals one record with its chunk addresses); the paired row above is the matched on/off A/B"
+      },
+      "gate_status": "pass",
+      "gates": [
+        "E2"
+      ],
+      "metric": "ops_per_s",
+      "order_rule": "alternating same-window pairs: pair 0 runs the baseline first, pair 1 NodusFS first, and so on; both sides of a pair run back to back",
+      "pairs": 5,
+      "rows": [
+        {
+          "ambient": [
+            {
+              "label": "measured",
+              "load_15m": 1.65,
+              "load_1m": 2.46,
+              "load_5m": 2.1,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.46 2.10 1.65 }",
+              "rss_kb": 1584832,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.65,
+              "load_1m": 2.46,
+              "load_5m": 2.1,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.46 2.10 1.65 }",
+              "rss_kb": 1584848,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.65,
+              "load_1m": 2.46,
+              "load_5m": 2.1,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.46 2.10 1.65 }",
+              "rss_kb": 1622480,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.65,
+              "load_1m": 2.46,
+              "load_5m": 2.1,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.46 2.10 1.65 }",
+              "rss_kb": 1158176,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.66,
+              "load_1m": 2.58,
+              "load_5m": 2.13,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.58 2.13 1.66 }",
+              "rss_kb": 1196480,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            }
+          ],
+          "baseline": "journal_off",
+          "baseline_op": "AgentView::write, one 2 KiB file per op, fresh session per run",
+          "baseline_stats": {
+            "max_us": 18480.29,
+            "median_us": 29.08,
+            "min_us": 4.79,
+            "n": 25000,
+            "ops_per_s": 31471.6,
+            "p95_us": 33.17
+          },
+          "baseline_title": "NodusFS with the provenance journal disabled (internal control: the store's own write path, journal off)",
+          "caveat": null,
+          "gate_status": "pass",
+          "gates": [
+            "E2"
+          ],
+          "label": "measured",
+          "nodusfs": {
+            "max_us": 19810.04,
+            "median_us": 31.0,
+            "min_us": 6.63,
+            "n": 25000,
+            "ops_per_s": 29734.8,
+            "p95_us": 35.25
+          },
+          "nodusfs_op": "AgentView::write, one 2 KiB file per op, fresh session per run",
+          "pair_medians_us": [
+            {
+              "baseline_us": 5.58,
+              "nodusfs_us": 7.63,
+              "pair": 0
+            },
+            {
+              "baseline_us": 29.71,
+              "nodusfs_us": 31.71,
+              "pair": 1
+            },
+            {
+              "baseline_us": 29.67,
+              "nodusfs_us": 31.71,
+              "pair": 2
+            },
+            {
+              "baseline_us": 29.58,
+              "nodusfs_us": 31.5,
+              "pair": 3
+            },
+            {
+              "baseline_us": 29.83,
+              "nodusfs_us": 31.75,
+              "pair": 4
+            }
+          ],
+          "ratio_direction": "baseline_median / nodusfs_median; above 1 means NodusFS faster",
+          "same_window_ratio": 0.938
+        }
+      ],
+      "sides": [
+        {
+          "baseline": "apfs",
+          "family": "fs",
+          "reason": "this workload pairs the subject against the named internal control(s); the head-to-head rows for this op live in their own workloads",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "tmpfs",
+          "family": "fs",
+          "reason": "this workload pairs the subject against the named internal control(s); the head-to-head rows for this op live in their own workloads",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "git_worktree",
+          "family": "git",
+          "reason": "this workload pairs the subject against the named internal control(s); the head-to-head rows for this op live in their own workloads",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "git_clone_shared",
+          "family": "git",
+          "reason": "this workload pairs the subject against the named internal control(s); the head-to-head rows for this op live in their own workloads",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "cp_r",
+          "family": "copy",
+          "reason": "this workload pairs the subject against the named internal control(s); the head-to-head rows for this op live in their own workloads",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "cp_c",
+          "family": "copy",
+          "reason": "this workload pairs the subject against the named internal control(s); the head-to-head rows for this op live in their own workloads",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "journal_on",
+          "family": "control",
+          "reason": "this workload pairs the subject against the named internal control(s); the head-to-head rows for this op live in their own workloads",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "journal_off",
+          "family": "control",
+          "status": "measured"
+        },
+        {
+          "baseline": "uds_echo",
+          "family": "control",
+          "reason": "this workload pairs the subject against the named internal control(s); the head-to-head rows for this op live in their own workloads",
+          "status": "not_applicable"
+        }
+      ],
+      "subject_op": "AgentView::write of 2 KiB files, one batch append per write",
+      "title": "provenance journal overhead (matched controls: journal on vs off, fresh stores)",
+      "wall_s": 2.4,
+      "warmup_rule": "one untimed warmup run per side per workload before the timed pairs; fixtures are built before the timed window; content seeds are pair-scoped so no run dedups against an earlier run inside the store",
+      "workload": "W_JOURNAL"
+    },
+    "W_LARGE_SEQ_READ": {
+      "gate_status": "pass",
+      "gates": [
+        "E1"
+      ],
+      "metric": "time_per_op",
+      "order_rule": "alternating same-window pairs: pair 0 runs the baseline first, pair 1 NodusFS first, and so on; both sides of a pair run back to back",
+      "pairs": 5,
+      "rows": [
+        {
+          "ambient": [
+            {
+              "label": "measured",
+              "load_15m": 1.64,
+              "load_1m": 2.66,
+              "load_5m": 2.11,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.66 2.11 1.64 }",
+              "rss_kb": 2479760,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.65,
+              "load_1m": 2.69,
+              "load_5m": 2.12,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.69 2.12 1.65 }",
+              "rss_kb": 2623920,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.65,
+              "load_1m": 2.69,
+              "load_5m": 2.12,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.69 2.12 1.65 }",
+              "rss_kb": 1756576,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.64,
+              "load_1m": 2.55,
+              "load_5m": 2.11,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.55 2.11 1.64 }",
+              "rss_kb": 1756640,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.64,
+              "load_1m": 2.55,
+              "load_5m": 2.11,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.55 2.11 1.64 }",
+              "rss_kb": 1748528,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            }
+          ],
+          "baseline": "apfs",
+          "baseline_op": "std::fs::read of the file written untimed in the same run",
+          "baseline_stats": {
+            "max_us": 30606.71,
+            "median_us": 21261.13,
+            "min_us": 15329.63,
+            "n": 5,
+            "ops_per_s": 45.7,
+            "p95_us": 30606.71
+          },
+          "baseline_title": "APFS: the device's root volume (the general-purpose filesystem row)",
+          "caveat": null,
+          "gate_status": "pass",
+          "gates": [
+            "E1"
+          ],
+          "label": "measured",
+          "nodusfs": {
+            "max_us": 16305.54,
+            "median_us": 15090.83,
+            "min_us": 14933.21,
+            "n": 5,
+            "ops_per_s": 65.4,
+            "p95_us": 16305.54
+          },
+          "nodusfs_op": "AgentView::read of the file written untimed in the same run (the write filled the RAM tier, eviction proceeds as the read sweeps)",
+          "pair_medians_us": [
+            {
+              "baseline_us": 21261.13,
+              "nodusfs_us": 16305.54,
+              "pair": 0
+            },
+            {
+              "baseline_us": 26197.54,
+              "nodusfs_us": 15211.08,
+              "pair": 1
+            },
+            {
+              "baseline_us": 15329.63,
+              "nodusfs_us": 14933.21,
+              "pair": 2
+            },
+            {
+              "baseline_us": 30606.71,
+              "nodusfs_us": 15090.83,
+              "pair": 3
+            },
+            {
+              "baseline_us": 15932.83,
+              "nodusfs_us": 14939.13,
+              "pair": 4
+            }
+          ],
+          "ratio_direction": "baseline_median / nodusfs_median; above 1 means NodusFS faster",
+          "same_window_ratio": 1.409
+        },
+        {
+          "ambient": [
+            {
+              "label": "measured",
+              "load_15m": 1.64,
+              "load_1m": 2.66,
+              "load_5m": 2.11,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.66 2.11 1.64 }",
+              "rss_kb": 2479760,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.65,
+              "load_1m": 2.69,
+              "load_5m": 2.12,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.69 2.12 1.65 }",
+              "rss_kb": 2623920,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.65,
+              "load_1m": 2.69,
+              "load_5m": 2.12,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.69 2.12 1.65 }",
+              "rss_kb": 1756576,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.64,
+              "load_1m": 2.55,
+              "load_5m": 2.11,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.55 2.11 1.64 }",
+              "rss_kb": 1756640,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.64,
+              "load_1m": 2.55,
+              "load_5m": 2.11,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.55 2.11 1.64 }",
+              "rss_kb": 1748528,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            }
+          ],
+          "baseline": "tmpfs",
+          "baseline_op": "std::fs::read from the RAM disk",
+          "baseline_stats": {
+            "max_us": 26493.58,
+            "median_us": 15133.13,
+            "min_us": 14557.46,
+            "n": 5,
+            "ops_per_s": 57.3,
+            "p95_us": 26493.58
+          },
+          "baseline_title": "tmpfs: a user-level RAM disk (hdiutil ram:// on macOS, /dev/shm on Linux); volatile, not durable, not deduped",
+          "caveat": null,
+          "gate_status": "pass",
+          "gates": [
+            "E1"
+          ],
+          "label": "measured",
+          "nodusfs": {
+            "max_us": 16305.54,
+            "median_us": 15090.83,
+            "min_us": 14933.21,
+            "n": 5,
+            "ops_per_s": 65.4,
+            "p95_us": 16305.54
+          },
+          "nodusfs_op": "AgentView::read of the file written untimed in the same run (the write filled the RAM tier, eviction proceeds as the read sweeps)",
+          "pair_medians_us": [
+            {
+              "baseline_us": 16018.67,
+              "nodusfs_us": 16305.54,
+              "pair": 0
+            },
+            {
+              "baseline_us": 26493.58,
+              "nodusfs_us": 15211.08,
+              "pair": 1
+            },
+            {
+              "baseline_us": 15072.46,
+              "nodusfs_us": 14933.21,
+              "pair": 2
+            },
+            {
+              "baseline_us": 15133.13,
+              "nodusfs_us": 15090.83,
+              "pair": 3
+            },
+            {
+              "baseline_us": 14557.46,
+              "nodusfs_us": 14939.13,
+              "pair": 4
+            }
+          ],
+          "ratio_direction": "baseline_median / nodusfs_median; above 1 means NodusFS faster",
+          "same_window_ratio": 1.003
+        }
+      ],
+      "sides": [
+        {
+          "baseline": "apfs",
+          "family": "fs",
+          "status": "measured"
+        },
+        {
+          "baseline": "tmpfs",
+          "family": "fs",
+          "status": "measured"
+        },
+        {
+          "baseline": "git_worktree",
+          "family": "git",
+          "reason": "after the materialization lands, reads and writes are the underlying volume's rows (the apfs row carries them); this flow adds no distinct file-op path",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "git_clone_shared",
+          "family": "git",
+          "reason": "after the materialization lands, reads and writes are the underlying volume's rows (the apfs row carries them); this flow adds no distinct file-op path",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "cp_r",
+          "family": "copy",
+          "reason": "after the materialization lands, reads and writes are the underlying volume's rows (the apfs row carries them); this flow adds no distinct file-op path",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "cp_c",
+          "family": "copy",
+          "reason": "after the materialization lands, reads and writes are the underlying volume's rows (the apfs row carries them); this flow adds no distinct file-op path",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "journal_on",
+          "family": "control",
+          "reason": "this control exists to isolate the journal's cost on the write paths; the other rows are the apfs/tmpfs/copy/git set",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "journal_off",
+          "family": "control",
+          "reason": "this control exists to isolate the journal's cost on the write paths; the other rows are the apfs/tmpfs/copy/git set",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "uds_echo",
+          "family": "control",
+          "reason": "this control exists to price the bus row's transport floor; every other op is carried by the filesystem rows",
+          "status": "not_applicable"
+        }
+      ],
+      "subject_op": "AgentView::read of the large file written in the same run",
+      "title": "large-file sequential read throughput",
+      "wall_s": 9.0,
+      "warmup_rule": "one untimed warmup run per side per workload before the timed pairs; fixtures are built before the timed window; content seeds are pair-scoped so no run dedups against an earlier run inside the store",
+      "workload": "W_LARGE_SEQ_READ"
+    },
+    "W_LARGE_SEQ_WRITE": {
+      "gate_status": "pass",
+      "gates": [
+        "E1"
+      ],
+      "metric": "time_per_op",
+      "order_rule": "alternating same-window pairs: pair 0 runs the baseline first, pair 1 NodusFS first, and so on; both sides of a pair run back to back",
+      "pairs": 5,
+      "rows": [
+        {
+          "ambient": [
+            {
+              "label": "measured",
+              "load_15m": 1.64,
+              "load_1m": 2.72,
+              "load_5m": 2.11,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.72 2.11 1.64 }",
+              "rss_kb": 682816,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.64,
+              "load_1m": 2.72,
+              "load_5m": 2.11,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.72 2.11 1.64 }",
+              "rss_kb": 1459504,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.64,
+              "load_1m": 2.72,
+              "load_5m": 2.11,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.72 2.11 1.64 }",
+              "rss_kb": 1852000,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.64,
+              "load_1m": 2.66,
+              "load_5m": 2.11,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.66 2.11 1.64 }",
+              "rss_kb": 2047168,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.64,
+              "load_1m": 2.66,
+              "load_5m": 2.11,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.66 2.11 1.64 }",
+              "rss_kb": 2293152,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            }
+          ],
+          "baseline": "apfs",
+          "baseline_op": "std::fs::write of the whole buffer, one call",
+          "baseline_stats": {
+            "max_us": 528144.38,
+            "median_us": 361279.29,
+            "min_us": 301926.79,
+            "n": 5,
+            "ops_per_s": 2.6,
+            "p95_us": 528144.38
+          },
+          "baseline_title": "APFS: the device's root volume (the general-purpose filesystem row)",
+          "caveat": null,
+          "gate_status": "pass",
+          "gates": [
+            "E1"
+          ],
+          "label": "measured",
+          "nodusfs": {
+            "max_us": 1034889.67,
+            "median_us": 879331.33,
+            "min_us": 824835.88,
+            "n": 5,
+            "ops_per_s": 1.1,
+            "p95_us": 1034889.67
+          },
+          "nodusfs_op": "AgentView::write of the whole buffer through the content-addressed store (chunked, compressed, deduped; journal off for this row so the FS cost is isolated)",
+          "pair_medians_us": [
+            {
+              "baseline_us": 528144.38,
+              "nodusfs_us": 1034889.67,
+              "pair": 0
+            },
+            {
+              "baseline_us": 359520.83,
+              "nodusfs_us": 905957.79,
+              "pair": 1
+            },
+            {
+              "baseline_us": 372618.04,
+              "nodusfs_us": 879331.33,
+              "pair": 2
+            },
+            {
+              "baseline_us": 361279.29,
+              "nodusfs_us": 824835.88,
+              "pair": 3
+            },
+            {
+              "baseline_us": 301926.79,
+              "nodusfs_us": 865097.46,
+              "pair": 4
+            }
+          ],
+          "ratio_direction": "baseline_median / nodusfs_median; above 1 means NodusFS faster",
+          "same_window_ratio": 0.411
+        },
+        {
+          "ambient": [
+            {
+              "label": "measured",
+              "load_15m": 1.64,
+              "load_1m": 2.72,
+              "load_5m": 2.11,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.72 2.11 1.64 }",
+              "rss_kb": 682816,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.64,
+              "load_1m": 2.72,
+              "load_5m": 2.11,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.72 2.11 1.64 }",
+              "rss_kb": 1459504,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.64,
+              "load_1m": 2.72,
+              "load_5m": 2.11,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.72 2.11 1.64 }",
+              "rss_kb": 1852000,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.64,
+              "load_1m": 2.66,
+              "load_5m": 2.11,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.66 2.11 1.64 }",
+              "rss_kb": 2047168,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.64,
+              "load_1m": 2.66,
+              "load_5m": 2.11,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.66 2.11 1.64 }",
+              "rss_kb": 2293152,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            }
+          ],
+          "baseline": "tmpfs",
+          "baseline_op": "std::fs::write of the whole buffer onto the RAM disk",
+          "baseline_stats": {
+            "max_us": 27752.21,
+            "median_us": 27563.71,
+            "min_us": 22706.04,
+            "n": 5,
+            "ops_per_s": 37.7,
+            "p95_us": 27752.21
+          },
+          "baseline_title": "tmpfs: a user-level RAM disk (hdiutil ram:// on macOS, /dev/shm on Linux); volatile, not durable, not deduped",
+          "caveat": null,
+          "gate_status": "pass",
+          "gates": [
+            "E1"
+          ],
+          "label": "measured",
+          "nodusfs": {
+            "max_us": 1034889.67,
+            "median_us": 879331.33,
+            "min_us": 824835.88,
+            "n": 5,
+            "ops_per_s": 1.1,
+            "p95_us": 1034889.67
+          },
+          "nodusfs_op": "AgentView::write of the whole buffer through the content-addressed store (chunked, compressed, deduped; journal off for this row so the FS cost is isolated)",
+          "pair_medians_us": [
+            {
+              "baseline_us": 27563.71,
+              "nodusfs_us": 1034889.67,
+              "pair": 0
+            },
+            {
+              "baseline_us": 27752.21,
+              "nodusfs_us": 905957.79,
+              "pair": 1
+            },
+            {
+              "baseline_us": 22706.04,
+              "nodusfs_us": 879331.33,
+              "pair": 2
+            },
+            {
+              "baseline_us": 26925.67,
+              "nodusfs_us": 824835.88,
+              "pair": 3
+            },
+            {
+              "baseline_us": 27719.58,
+              "nodusfs_us": 865097.46,
+              "pair": 4
+            }
+          ],
+          "ratio_direction": "baseline_median / nodusfs_median; above 1 means NodusFS faster",
+          "same_window_ratio": 0.031
+        }
+      ],
+      "sides": [
+        {
+          "baseline": "apfs",
+          "family": "fs",
+          "status": "measured"
+        },
+        {
+          "baseline": "tmpfs",
+          "family": "fs",
+          "status": "measured"
+        },
+        {
+          "baseline": "git_worktree",
+          "family": "git",
+          "reason": "after the materialization lands, reads and writes are the underlying volume's rows (the apfs row carries them); this flow adds no distinct file-op path",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "git_clone_shared",
+          "family": "git",
+          "reason": "after the materialization lands, reads and writes are the underlying volume's rows (the apfs row carries them); this flow adds no distinct file-op path",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "cp_r",
+          "family": "copy",
+          "reason": "after the materialization lands, reads and writes are the underlying volume's rows (the apfs row carries them); this flow adds no distinct file-op path",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "cp_c",
+          "family": "copy",
+          "reason": "after the materialization lands, reads and writes are the underlying volume's rows (the apfs row carries them); this flow adds no distinct file-op path",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "journal_on",
+          "family": "control",
+          "reason": "this control exists to isolate the journal's cost on the write paths; the other rows are the apfs/tmpfs/copy/git set",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "journal_off",
+          "family": "control",
+          "reason": "this control exists to isolate the journal's cost on the write paths; the other rows are the apfs/tmpfs/copy/git set",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "uds_echo",
+          "family": "control",
+          "reason": "this control exists to price the bus row's transport floor; every other op is carried by the filesystem rows",
+          "status": "not_applicable"
+        }
+      ],
+      "subject_op": "AgentView::write of the whole large buffer",
+      "title": "large-file sequential write throughput (the known general-FS win, kept in)",
+      "wall_s": 9.2,
+      "warmup_rule": "one untimed warmup run per side per workload before the timed pairs; fixtures are built before the timed window; content seeds are pair-scoped so no run dedups against an earlier run inside the store",
+      "workload": "W_LARGE_SEQ_WRITE"
+    },
+    "W_MATERIALIZE": {
+      "gate_status": "pass",
+      "gates": [
+        "E1"
+      ],
+      "metric": "time_per_op",
+      "order_rule": "alternating same-window pairs: pair 0 runs the baseline first, pair 1 NodusFS first, and so on; both sides of a pair run back to back",
+      "pairs": 5,
+      "rows": [
+        {
+          "ambient": [
+            {
+              "label": "measured",
+              "load_15m": 1.57,
+              "load_1m": 2.5,
+              "load_5m": 1.97,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.50 1.97 1.57 }",
+              "rss_kb": 116384,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.57,
+              "load_1m": 2.46,
+              "load_5m": 1.97,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.46 1.97 1.57 }",
+              "rss_kb": 116400,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.57,
+              "load_1m": 2.46,
+              "load_5m": 1.97,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.46 1.97 1.57 }",
+              "rss_kb": 116400,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.59,
+              "load_1m": 2.66,
+              "load_5m": 2.02,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.66 2.02 1.59 }",
+              "rss_kb": 116400,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.6,
+              "load_1m": 2.69,
+              "load_5m": 2.04,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.69 2.04 1.60 }",
+              "rss_kb": 116400,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            }
+          ],
+          "baseline": "tmpfs",
+          "baseline_op": "cp -R of the big tree onto the RAM disk (the mounted-volume materialization row)",
+          "baseline_stats": {
+            "max_us": 309214.63,
+            "median_us": 305972.1,
+            "min_us": 302960.25,
+            "n": 10,
+            "ops_per_s": 3.3,
+            "p95_us": 309214.63
+          },
+          "baseline_title": "tmpfs: a user-level RAM disk (hdiutil ram:// on macOS, /dev/shm on Linux); volatile, not durable, not deduped",
+          "caveat": null,
+          "gate_status": "pass",
+          "gates": [
+            "E1"
+          ],
+          "label": "measured",
+          "nodusfs": {
+            "max_us": 205835.88,
+            "median_us": 114228.92,
+            "min_us": 100010.92,
+            "n": 10,
+            "ops_per_s": 7.7,
+            "p95_us": 205835.88
+          },
+          "nodusfs_op": "materialize the sealed big-tree layer into a real directory (the checkout-equivalent row)",
+          "pair_medians_us": [
+            {
+              "baseline_us": 306377.63,
+              "nodusfs_us": 166616.56,
+              "pair": 0
+            },
+            {
+              "baseline_us": 303883.71,
+              "nodusfs_us": 134537.9,
+              "pair": 1
+            },
+            {
+              "baseline_us": 303206.15,
+              "nodusfs_us": 110755.25,
+              "pair": 2
+            },
+            {
+              "baseline_us": 307624.02,
+              "nodusfs_us": 106997.29,
+              "pair": 3
+            },
+            {
+              "baseline_us": 308430.25,
+              "nodusfs_us": 133689.31,
+              "pair": 4
+            }
+          ],
+          "ratio_direction": "baseline_median / nodusfs_median; above 1 means NodusFS faster",
+          "same_window_ratio": 2.679
+        },
+        {
+          "ambient": [
+            {
+              "label": "measured",
+              "load_15m": 1.57,
+              "load_1m": 2.5,
+              "load_5m": 1.97,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.50 1.97 1.57 }",
+              "rss_kb": 116384,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.57,
+              "load_1m": 2.46,
+              "load_5m": 1.97,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.46 1.97 1.57 }",
+              "rss_kb": 116400,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.57,
+              "load_1m": 2.46,
+              "load_5m": 1.97,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.46 1.97 1.57 }",
+              "rss_kb": 116400,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.59,
+              "load_1m": 2.66,
+              "load_5m": 2.02,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.66 2.02 1.59 }",
+              "rss_kb": 116400,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.6,
+              "load_1m": 2.69,
+              "load_5m": 2.04,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.69 2.04 1.60 }",
+              "rss_kb": 116400,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            }
+          ],
+          "baseline": "git_worktree",
+          "baseline_op": "git worktree add of the big tree's repo (the checkout-equivalent row)",
+          "baseline_stats": {
+            "max_us": 312924.71,
+            "median_us": 258255.85,
+            "min_us": 231060.46,
+            "n": 10,
+            "ops_per_s": 3.8,
+            "p95_us": 312924.71
+          },
+          "baseline_title": "git worktree add: the agent session-boot flow today (repo + shared .git, checked-out tree per worktree)",
+          "caveat": null,
+          "gate_status": "pass",
+          "gates": [
+            "E1"
+          ],
+          "label": "measured",
+          "nodusfs": {
+            "max_us": 205835.88,
+            "median_us": 114228.92,
+            "min_us": 100010.92,
+            "n": 10,
+            "ops_per_s": 7.7,
+            "p95_us": 205835.88
+          },
+          "nodusfs_op": "materialize the sealed big-tree layer into a real directory (the checkout-equivalent row)",
+          "pair_medians_us": [
+            {
+              "baseline_us": 271992.58,
+              "nodusfs_us": 166616.56,
+              "pair": 0
+            },
+            {
+              "baseline_us": 253118.52,
+              "nodusfs_us": 134537.9,
+              "pair": 1
+            },
+            {
+              "baseline_us": 256419.21,
+              "nodusfs_us": 110755.25,
+              "pair": 2
+            },
+            {
+              "baseline_us": 262691.85,
+              "nodusfs_us": 106997.29,
+              "pair": 3
+            },
+            {
+              "baseline_us": 258255.85,
+              "nodusfs_us": 133689.31,
+              "pair": 4
+            }
+          ],
+          "ratio_direction": "baseline_median / nodusfs_median; above 1 means NodusFS faster",
+          "same_window_ratio": 2.261
+        },
+        {
+          "ambient": [
+            {
+              "label": "measured",
+              "load_15m": 1.57,
+              "load_1m": 2.5,
+              "load_5m": 1.97,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.50 1.97 1.57 }",
+              "rss_kb": 116384,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.57,
+              "load_1m": 2.46,
+              "load_5m": 1.97,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.46 1.97 1.57 }",
+              "rss_kb": 116400,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.57,
+              "load_1m": 2.46,
+              "load_5m": 1.97,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.46 1.97 1.57 }",
+              "rss_kb": 116400,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.59,
+              "load_1m": 2.66,
+              "load_5m": 2.02,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.66 2.02 1.59 }",
+              "rss_kb": 116400,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.6,
+              "load_1m": 2.69,
+              "load_5m": 2.04,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.69 2.04 1.60 }",
+              "rss_kb": 116400,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            }
+          ],
+          "baseline": "git_clone_shared",
+          "baseline_op": "git clone --shared of the big tree's repo (the checkout-equivalent row)",
+          "baseline_stats": {
+            "max_us": 291060.29,
+            "median_us": 262235.29,
+            "min_us": 252062.75,
+            "n": 10,
+            "ops_per_s": 3.8,
+            "p95_us": 291060.29
+          },
+          "baseline_title": "git clone --shared: checkout flow with object sharing (each clone still writes a full working tree)",
+          "caveat": null,
+          "gate_status": "pass",
+          "gates": [
+            "E1"
+          ],
+          "label": "measured",
+          "nodusfs": {
+            "max_us": 205835.88,
+            "median_us": 114228.92,
+            "min_us": 100010.92,
+            "n": 10,
+            "ops_per_s": 7.7,
+            "p95_us": 205835.88
+          },
+          "nodusfs_op": "materialize the sealed big-tree layer into a real directory (the checkout-equivalent row)",
+          "pair_medians_us": [
+            {
+              "baseline_us": 259764.58,
+              "nodusfs_us": 166616.56,
+              "pair": 0
+            },
+            {
+              "baseline_us": 253841.94,
+              "nodusfs_us": 134537.9,
+              "pair": 1
+            },
+            {
+              "baseline_us": 277711.65,
+              "nodusfs_us": 110755.25,
+              "pair": 2
+            },
+            {
+              "baseline_us": 272389.4,
+              "nodusfs_us": 106997.29,
+              "pair": 3
+            },
+            {
+              "baseline_us": 266956.58,
+              "nodusfs_us": 133689.31,
+              "pair": 4
+            }
+          ],
+          "ratio_direction": "baseline_median / nodusfs_median; above 1 means NodusFS faster",
+          "same_window_ratio": 2.296
+        },
+        {
+          "ambient": [
+            {
+              "label": "measured",
+              "load_15m": 1.57,
+              "load_1m": 2.5,
+              "load_5m": 1.97,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.50 1.97 1.57 }",
+              "rss_kb": 116384,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.57,
+              "load_1m": 2.46,
+              "load_5m": 1.97,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.46 1.97 1.57 }",
+              "rss_kb": 116400,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.57,
+              "load_1m": 2.46,
+              "load_5m": 1.97,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.46 1.97 1.57 }",
+              "rss_kb": 116400,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.59,
+              "load_1m": 2.66,
+              "load_5m": 2.02,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.66 2.02 1.59 }",
+              "rss_kb": 116400,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.6,
+              "load_1m": 2.69,
+              "load_5m": 2.04,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.69 2.04 1.60 }",
+              "rss_kb": 116400,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            }
+          ],
+          "baseline": "cp_r",
+          "baseline_op": "cp -R of the big tree (the checkout-equivalent row)",
+          "baseline_stats": {
+            "max_us": 476239.38,
+            "median_us": 353961.6,
+            "min_us": 329888.5,
+            "n": 10,
+            "ops_per_s": 2.7,
+            "p95_us": 476239.38
+          },
+          "baseline_title": "cp -R: full tree copy (every byte rewritten)",
+          "caveat": null,
+          "gate_status": "pass",
+          "gates": [
+            "E1"
+          ],
+          "label": "measured",
+          "nodusfs": {
+            "max_us": 205835.88,
+            "median_us": 114228.92,
+            "min_us": 100010.92,
+            "n": 10,
+            "ops_per_s": 7.7,
+            "p95_us": 205835.88
+          },
+          "nodusfs_op": "materialize the sealed big-tree layer into a real directory (the checkout-equivalent row)",
+          "pair_medians_us": [
+            {
+              "baseline_us": 341001.35,
+              "nodusfs_us": 166616.56,
+              "pair": 0
+            },
+            {
+              "baseline_us": 374674.5,
+              "nodusfs_us": 134537.9,
+              "pair": 1
+            },
+            {
+              "baseline_us": 406475.98,
+              "nodusfs_us": 110755.25,
+              "pair": 2
+            },
+            {
+              "baseline_us": 372049.0,
+              "nodusfs_us": 106997.29,
+              "pair": 3
+            },
+            {
+              "baseline_us": 362956.81,
+              "nodusfs_us": 133689.31,
+              "pair": 4
+            }
+          ],
+          "ratio_direction": "baseline_median / nodusfs_median; above 1 means NodusFS faster",
+          "same_window_ratio": 3.099
+        },
+        {
+          "ambient": [
+            {
+              "label": "measured",
+              "load_15m": 1.57,
+              "load_1m": 2.5,
+              "load_5m": 1.97,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.50 1.97 1.57 }",
+              "rss_kb": 116384,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.57,
+              "load_1m": 2.46,
+              "load_5m": 1.97,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.46 1.97 1.57 }",
+              "rss_kb": 116400,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.57,
+              "load_1m": 2.46,
+              "load_5m": 1.97,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.46 1.97 1.57 }",
+              "rss_kb": 116400,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.59,
+              "load_1m": 2.66,
+              "load_5m": 2.02,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.66 2.02 1.59 }",
+              "rss_kb": 116400,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.6,
+              "load_1m": 2.69,
+              "load_5m": 2.04,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.69 2.04 1.60 }",
+              "rss_kb": 116400,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            }
+          ],
+          "baseline": "cp_c",
+          "baseline_op": "cp -c of the big tree (the checkout-equivalent row)",
+          "baseline_stats": {
+            "max_us": 198497.13,
+            "median_us": 188536.81,
+            "min_us": 185249.88,
+            "n": 10,
+            "ops_per_s": 5.3,
+            "p95_us": 198497.13
+          },
+          "baseline_title": "cp -c: APFS clonefile (block-level COW clone, same volume)",
+          "caveat": null,
+          "gate_status": "pass",
+          "gates": [
+            "E1"
+          ],
+          "label": "measured",
+          "nodusfs": {
+            "max_us": 205835.88,
+            "median_us": 114228.92,
+            "min_us": 100010.92,
+            "n": 10,
+            "ops_per_s": 7.7,
+            "p95_us": 205835.88
+          },
+          "nodusfs_op": "materialize the sealed big-tree layer into a real directory (the checkout-equivalent row)",
+          "pair_medians_us": [
+            {
+              "baseline_us": 188536.81,
+              "nodusfs_us": 166616.56,
+              "pair": 0
+            },
+            {
+              "baseline_us": 186211.58,
+              "nodusfs_us": 134537.9,
+              "pair": 1
+            },
+            {
+              "baseline_us": 189476.54,
+              "nodusfs_us": 110755.25,
+              "pair": 2
+            },
+            {
+              "baseline_us": 186915.44,
+              "nodusfs_us": 106997.29,
+              "pair": 3
+            },
+            {
+              "baseline_us": 195239.77,
+              "nodusfs_us": 133689.31,
+              "pair": 4
+            }
+          ],
+          "ratio_direction": "baseline_median / nodusfs_median; above 1 means NodusFS faster",
+          "same_window_ratio": 1.651
+        }
+      ],
+      "sides": [
+        {
+          "baseline": "apfs",
+          "family": "fs",
+          "reason": "no distinct op on a mounted filesystem for this workload; the copy and git rows carry it",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "tmpfs",
+          "family": "fs",
+          "status": "measured"
+        },
+        {
+          "baseline": "git_worktree",
+          "family": "git",
+          "status": "measured"
+        },
+        {
+          "baseline": "git_clone_shared",
+          "family": "git",
+          "status": "measured"
+        },
+        {
+          "baseline": "cp_r",
+          "family": "copy",
+          "status": "measured"
+        },
+        {
+          "baseline": "cp_c",
+          "family": "copy",
+          "status": "measured"
+        },
+        {
+          "baseline": "journal_on",
+          "family": "control",
+          "reason": "this control exists to isolate the journal's cost on the write paths; the other rows are the apfs/tmpfs/copy/git set",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "journal_off",
+          "family": "control",
+          "reason": "this control exists to isolate the journal's cost on the write paths; the other rows are the apfs/tmpfs/copy/git set",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "uds_echo",
+          "family": "control",
+          "reason": "this control exists to price the bus row's transport floor; every other op is carried by the filesystem rows",
+          "status": "not_applicable"
+        }
+      ],
+      "subject_op": "materialize the sealed big-tree layer into a real directory",
+      "title": "checkout-equivalent materialization",
+      "wall_s": 22.5,
+      "warmup_rule": "one untimed warmup run per side per workload before the timed pairs; fixtures are built before the timed window; content seeds are pair-scoped so no run dedups against an earlier run inside the store",
+      "workload": "W_MATERIALIZE"
+    },
+    "W_RAM": {
+      "curve": {
+        "points": [
+          {
+            "budget_bytes": 262144,
+            "budget_kib": 256,
+            "evictions_total": 42859,
+            "full_set_hit_rate": 0.0,
+            "hits_total": 0,
+            "hot_set_files": 100,
+            "hot_set_hit_rate": 0.0,
+            "misses_total": 27200,
+            "ram_bytes": 261888,
+            "rss_kb": 1065520,
+            "store_chunks": 16000
+          },
+          {
+            "budget_bytes": 1048576,
+            "budget_kib": 1024,
+            "evictions_total": 39435,
+            "full_set_hit_rate": 0.0,
+            "hits_total": 2400,
+            "hot_set_files": 100,
+            "hot_set_hit_rate": 0.75,
+            "misses_total": 24800,
+            "ram_bytes": 1048320,
+            "rss_kb": 1067456,
+            "store_chunks": 16000
+          },
+          {
+            "budget_bytes": 4194304,
+            "budget_kib": 4096,
+            "evictions_total": 35339,
+            "full_set_hit_rate": 0.0,
+            "hits_total": 2400,
+            "hot_set_files": 100,
+            "hot_set_hit_rate": 0.75,
+            "misses_total": 24800,
+            "ram_bytes": 4194048,
+            "rss_kb": 1075296,
+            "store_chunks": 16000
+          }
+        ],
+        "working_set_note": "10 context files + 200 transcripts + up to 1000 big-tree files read 3 times (the cyclic full-set sweep is the honest LRU worst case: 0% there is the honest number), then a 100-file hot set re-read 3 times after one warm pass"
+      },
+      "gate_status": "pass",
+      "gates": [
+        "E5"
+      ],
+      "label": "measured",
+      "metric": "time_per_op",
+      "ours_only": true,
+      "sides_note": "no baseline rows: this curve is NodusFS-only by design (no comparable baseline op exists); the scoping is stated, not hidden",
+      "title": "RAM tier budget sweep (ours-only curve)",
+      "wall_s": 0.9,
+      "workload": "W_RAM"
+    },
+    "W_SCALE": {
+      "curve": {
+        "note": "each writer holds its own session on one namespace; publishes rebase onto the moving head (group commit batches the durability point); message bodies share an 8 KiB prefix per writer so cross-agent artifact overlap is priced in the store's dedup accounting",
+        "points": [
+          {
+            "messages_per_writer": 25,
+            "msgs_per_s_all": [
+              179.3,
+              178.5,
+              170.5
+            ],
+            "msgs_per_s_median": 178.5,
+            "reps": 3,
+            "writers": 2
+          },
+          {
+            "messages_per_writer": 25,
+            "msgs_per_s_all": [
+              161.7,
+              166.6,
+              162.2
+            ],
+            "msgs_per_s_median": 162.2,
+            "reps": 3,
+            "writers": 4
+          },
+          {
+            "messages_per_writer": 25,
+            "msgs_per_s_all": [
+              173.7,
+              171.1,
+              173.4
+            ],
+            "msgs_per_s_median": 173.4,
+            "reps": 3,
+            "writers": 8
+          },
+          {
+            "messages_per_writer": 25,
+            "msgs_per_s_all": [
+              198.1,
+              194.7,
+              195.5
+            ],
+            "msgs_per_s_median": 195.5,
+            "reps": 3,
+            "writers": 16
+          }
+        ]
+      },
+      "gate_status": "pass",
+      "gates": [
+        "E4"
+      ],
+      "label": "measured",
+      "metric": "time_per_op",
+      "ours_only": true,
+      "sides_note": "no baseline rows: this curve is NodusFS-only by design (no comparable baseline op exists); the scoping is stated, not hidden",
+      "title": "swarm publish scaling N=2..16 (ours-only curve)",
+      "wall_s": 12.4,
+      "workload": "W_SCALE"
+    },
+    "W_SMALL_WRITES": {
+      "context": {
+        "zstd1_variant": {
+          "label": "measured",
+          "median_us": 30.17,
+          "note": "single-window context row at compression level 1; the paired row runs the store default (zstd-3)",
+          "ops_per_s": 26541.4,
+          "p95_us": 33.88
+        }
+      },
+      "gate_status": "pass",
+      "gates": [
+        "E1",
+        "E2"
+      ],
+      "metric": "ops_per_s",
+      "order_rule": "alternating same-window pairs: pair 0 runs the baseline first, pair 1 NodusFS first, and so on; both sides of a pair run back to back",
+      "pairs": 5,
+      "rows": [
+        {
+          "ambient": [
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.87,
+              "load_5m": 2.09,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.87 2.09 1.62 }",
+              "rss_kb": 141760,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.87,
+              "load_5m": 2.09,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.87 2.09 1.62 }",
+              "rss_kb": 141760,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.87,
+              "load_5m": 2.09,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.87 2.09 1.62 }",
+              "rss_kb": 160560,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.87,
+              "load_5m": 2.09,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.87 2.09 1.62 }",
+              "rss_kb": 193520,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.87,
+              "load_5m": 2.09,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.87 2.09 1.62 }",
+              "rss_kb": 212528,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            }
+          ],
+          "baseline": "apfs",
+          "baseline_op": "std::fs::write, one 2 KiB file per op, fresh dir per run",
+          "baseline_stats": {
+            "max_us": 3347.75,
+            "median_us": 42.58,
+            "min_us": 34.88,
+            "n": 25000,
+            "ops_per_s": 22846.6,
+            "p95_us": 51.25
+          },
+          "baseline_title": "APFS: the device's root volume (the general-purpose filesystem row)",
+          "caveat": null,
+          "gate_status": "pass",
+          "gates": [
+            "E1",
+            "E2"
+          ],
+          "label": "measured",
+          "nodusfs": {
+            "max_us": 40717.58,
+            "median_us": 30.88,
+            "min_us": 6.5,
+            "n": 25000,
+            "ops_per_s": 25309.1,
+            "p95_us": 35.79
+          },
+          "nodusfs_op": "AgentView::write, one 2 KiB file per op, fresh session per run",
+          "pair_medians_us": [
+            {
+              "baseline_us": 43.0,
+              "nodusfs_us": 7.5,
+              "pair": 0
+            },
+            {
+              "baseline_us": 42.17,
+              "nodusfs_us": 31.04,
+              "pair": 1
+            },
+            {
+              "baseline_us": 43.08,
+              "nodusfs_us": 31.58,
+              "pair": 2
+            },
+            {
+              "baseline_us": 42.33,
+              "nodusfs_us": 31.38,
+              "pair": 3
+            },
+            {
+              "baseline_us": 42.29,
+              "nodusfs_us": 32.13,
+              "pair": 4
+            }
+          ],
+          "ratio_direction": "baseline_median / nodusfs_median; above 1 means NodusFS faster",
+          "same_window_ratio": 1.379
+        },
+        {
+          "ambient": [
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.87,
+              "load_5m": 2.09,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.87 2.09 1.62 }",
+              "rss_kb": 141760,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.87,
+              "load_5m": 2.09,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.87 2.09 1.62 }",
+              "rss_kb": 141760,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.87,
+              "load_5m": 2.09,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.87 2.09 1.62 }",
+              "rss_kb": 160560,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.87,
+              "load_5m": 2.09,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.87 2.09 1.62 }",
+              "rss_kb": 193520,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.62,
+              "load_1m": 2.87,
+              "load_5m": 2.09,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.87 2.09 1.62 }",
+              "rss_kb": 212528,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            }
+          ],
+          "baseline": "tmpfs",
+          "baseline_op": "std::fs::write on the RAM disk, one 2 KiB file per op",
+          "baseline_stats": {
+            "max_us": 219.29,
+            "median_us": 26.58,
+            "min_us": 21.33,
+            "n": 25000,
+            "ops_per_s": 34964.4,
+            "p95_us": 37.38
+          },
+          "baseline_title": "tmpfs: a user-level RAM disk (hdiutil ram:// on macOS, /dev/shm on Linux); volatile, not durable, not deduped",
+          "caveat": null,
+          "gate_status": "pass",
+          "gates": [
+            "E1",
+            "E2"
+          ],
+          "label": "measured",
+          "nodusfs": {
+            "max_us": 40717.58,
+            "median_us": 30.88,
+            "min_us": 6.5,
+            "n": 25000,
+            "ops_per_s": 25309.1,
+            "p95_us": 35.79
+          },
+          "nodusfs_op": "AgentView::write, one 2 KiB file per op, fresh session per run",
+          "pair_medians_us": [
+            {
+              "baseline_us": 26.5,
+              "nodusfs_us": 7.5,
+              "pair": 0
+            },
+            {
+              "baseline_us": 26.63,
+              "nodusfs_us": 31.04,
+              "pair": 1
+            },
+            {
+              "baseline_us": 26.75,
+              "nodusfs_us": 31.58,
+              "pair": 2
+            },
+            {
+              "baseline_us": 26.33,
+              "nodusfs_us": 31.38,
+              "pair": 3
+            },
+            {
+              "baseline_us": 26.63,
+              "nodusfs_us": 32.13,
+              "pair": 4
+            }
+          ],
+          "ratio_direction": "baseline_median / nodusfs_median; above 1 means NodusFS faster",
+          "same_window_ratio": 0.861
+        }
+      ],
+      "sides": [
+        {
+          "baseline": "apfs",
+          "family": "fs",
+          "status": "measured"
+        },
+        {
+          "baseline": "tmpfs",
+          "family": "fs",
+          "status": "measured"
+        },
+        {
+          "baseline": "git_worktree",
+          "family": "git",
+          "reason": "after the materialization lands, reads and writes are the underlying volume's rows (the apfs row carries them); this flow adds no distinct file-op path",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "git_clone_shared",
+          "family": "git",
+          "reason": "after the materialization lands, reads and writes are the underlying volume's rows (the apfs row carries them); this flow adds no distinct file-op path",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "cp_r",
+          "family": "copy",
+          "reason": "after the materialization lands, reads and writes are the underlying volume's rows (the apfs row carries them); this flow adds no distinct file-op path",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "cp_c",
+          "family": "copy",
+          "reason": "after the materialization lands, reads and writes are the underlying volume's rows (the apfs row carries them); this flow adds no distinct file-op path",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "journal_on",
+          "family": "control",
+          "reason": "this control's rows live in its own dedicated workload (W_JOURNAL); the head-to-head rows for this op stay clean",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "journal_off",
+          "family": "control",
+          "reason": "this control's rows live in its own dedicated workload (W_JOURNAL); the head-to-head rows for this op stay clean",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "uds_echo",
+          "family": "control",
+          "reason": "this control exists to price the bus row's transport floor; every other op is carried by the filesystem rows",
+          "status": "not_applicable"
+        }
+      ],
+      "subject_op": "AgentView::write of 2 KiB files, one batch append per write",
+      "title": "small-file writes (2 KiB transcript shape)",
+      "wall_s": 5.4,
+      "warmup_rule": "one untimed warmup run per side per workload before the timed pairs; fixtures are built before the timed window; content seeds are pair-scoped so no run dedups against an earlier run inside the store",
+      "workload": "W_SMALL_WRITES"
+    },
+    "W_TEARDOWN": {
+      "gate_status": "pass",
+      "gates": [
+        "E3"
+      ],
+      "metric": "time_per_op",
+      "order_rule": "alternating same-window pairs: pair 0 runs the baseline first, pair 1 NodusFS first, and so on; both sides of a pair run back to back",
+      "pairs": 5,
+      "rows": [
+        {
+          "ambient": [
+            {
+              "label": "measured",
+              "load_15m": 1.64,
+              "load_1m": 2.55,
+              "load_5m": 2.11,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.55 2.11 1.64 }",
+              "rss_kb": 1761728,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.65,
+              "load_1m": 2.59,
+              "load_5m": 2.12,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.59 2.12 1.65 }",
+              "rss_kb": 1761760,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.65,
+              "load_1m": 2.59,
+              "load_5m": 2.12,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.59 2.12 1.65 }",
+              "rss_kb": 1764960,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.65,
+              "load_1m": 2.59,
+              "load_5m": 2.12,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.59 2.12 1.65 }",
+              "rss_kb": 1767728,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.65,
+              "load_1m": 2.46,
+              "load_5m": 2.1,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.46 2.10 1.65 }",
+              "rss_kb": 1770384,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            }
+          ],
+          "baseline": "apfs",
+          "baseline_op": "mkdir + write one 4 KiB file + rm -rf, per session (the discard lifecycle on a plain FS)",
+          "baseline_stats": {
+            "max_us": 628.17,
+            "median_us": 153.38,
+            "min_us": 111.71,
+            "n": 40,
+            "ops_per_s": 4634.1,
+            "p95_us": 345.67
+          },
+          "baseline_title": "APFS: the device's root volume (the general-purpose filesystem row)",
+          "caveat": null,
+          "gate_status": "pass",
+          "gates": [
+            "E3"
+          ],
+          "label": "measured",
+          "nodusfs": {
+            "max_us": 69026.42,
+            "median_us": 7992.46,
+            "min_us": 6045.08,
+            "n": 40,
+            "ops_per_s": 81.6,
+            "p95_us": 37709.0
+          },
+          "nodusfs_op": "open + one 4 KiB write + drop, per session (drop IS teardown: journal record, overlay released, references released)",
+          "pair_medians_us": [
+            {
+              "baseline_us": 116.63,
+              "nodusfs_us": 7983.85,
+              "pair": 0
+            },
+            {
+              "baseline_us": 278.67,
+              "nodusfs_us": 7975.38,
+              "pair": 1
+            },
+            {
+              "baseline_us": 146.33,
+              "nodusfs_us": 8042.75,
+              "pair": 2
+            },
+            {
+              "baseline_us": 334.65,
+              "nodusfs_us": 7979.02,
+              "pair": 3
+            },
+            {
+              "baseline_us": 123.79,
+              "nodusfs_us": 8022.81,
+              "pair": 4
+            }
+          ],
+          "ratio_direction": "baseline_median / nodusfs_median; above 1 means NodusFS faster",
+          "same_window_ratio": 0.019
+        },
+        {
+          "ambient": [
+            {
+              "label": "measured",
+              "load_15m": 1.64,
+              "load_1m": 2.55,
+              "load_5m": 2.11,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.55 2.11 1.64 }",
+              "rss_kb": 1761728,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.65,
+              "load_1m": 2.59,
+              "load_5m": 2.12,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.59 2.12 1.65 }",
+              "rss_kb": 1761760,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.65,
+              "load_1m": 2.59,
+              "load_5m": 2.12,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.59 2.12 1.65 }",
+              "rss_kb": 1764960,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.65,
+              "load_1m": 2.59,
+              "load_5m": 2.12,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.59 2.12 1.65 }",
+              "rss_kb": 1767728,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.65,
+              "load_1m": 2.46,
+              "load_5m": 2.1,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.46 2.10 1.65 }",
+              "rss_kb": 1770384,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            }
+          ],
+          "baseline": "tmpfs",
+          "baseline_op": "mkdir + write + rm -rf per session, on the RAM disk",
+          "baseline_stats": {
+            "max_us": 478.33,
+            "median_us": 93.69,
+            "min_us": 77.08,
+            "n": 40,
+            "ops_per_s": 6990.6,
+            "p95_us": 256.21
+          },
+          "baseline_title": "tmpfs: a user-level RAM disk (hdiutil ram:// on macOS, /dev/shm on Linux); volatile, not durable, not deduped",
+          "caveat": null,
+          "gate_status": "pass",
+          "gates": [
+            "E3"
+          ],
+          "label": "measured",
+          "nodusfs": {
+            "max_us": 69026.42,
+            "median_us": 7992.46,
+            "min_us": 6045.08,
+            "n": 40,
+            "ops_per_s": 81.6,
+            "p95_us": 37709.0
+          },
+          "nodusfs_op": "open + one 4 KiB write + drop, per session (drop IS teardown: journal record, overlay released, references released)",
+          "pair_medians_us": [
+            {
+              "baseline_us": 86.17,
+              "nodusfs_us": 7983.85,
+              "pair": 0
+            },
+            {
+              "baseline_us": 202.83,
+              "nodusfs_us": 7975.38,
+              "pair": 1
+            },
+            {
+              "baseline_us": 85.25,
+              "nodusfs_us": 8042.75,
+              "pair": 2
+            },
+            {
+              "baseline_us": 193.04,
+              "nodusfs_us": 7979.02,
+              "pair": 3
+            },
+            {
+              "baseline_us": 91.27,
+              "nodusfs_us": 8022.81,
+              "pair": 4
+            }
+          ],
+          "ratio_direction": "baseline_median / nodusfs_median; above 1 means NodusFS faster",
+          "same_window_ratio": 0.012
+        },
+        {
+          "ambient": [
+            {
+              "label": "measured",
+              "load_15m": 1.64,
+              "load_1m": 2.55,
+              "load_5m": 2.11,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.55 2.11 1.64 }",
+              "rss_kb": 1761728,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.65,
+              "load_1m": 2.59,
+              "load_5m": 2.12,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.59 2.12 1.65 }",
+              "rss_kb": 1761760,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.65,
+              "load_1m": 2.59,
+              "load_5m": 2.12,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.59 2.12 1.65 }",
+              "rss_kb": 1764960,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.65,
+              "load_1m": 2.59,
+              "load_5m": 2.12,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.59 2.12 1.65 }",
+              "rss_kb": 1767728,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.65,
+              "load_1m": 2.46,
+              "load_5m": 2.1,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.46 2.10 1.65 }",
+              "rss_kb": 1770384,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            }
+          ],
+          "baseline": "git_worktree",
+          "baseline_op": "git worktree add + git worktree remove --force per session (the discard lifecycle)",
+          "baseline_stats": {
+            "max_us": 71179.92,
+            "median_us": 52085.35,
+            "min_us": 50341.17,
+            "n": 40,
+            "ops_per_s": 18.6,
+            "p95_us": 63024.13
+          },
+          "baseline_title": "git worktree add: the agent session-boot flow today (repo + shared .git, checked-out tree per worktree)",
+          "caveat": null,
+          "gate_status": "pass",
+          "gates": [
+            "E3"
+          ],
+          "label": "measured",
+          "nodusfs": {
+            "max_us": 69026.42,
+            "median_us": 7992.46,
+            "min_us": 6045.08,
+            "n": 40,
+            "ops_per_s": 81.6,
+            "p95_us": 37709.0
+          },
+          "nodusfs_op": "open + one 4 KiB write + drop, per session (drop IS teardown: journal record, overlay released, references released)",
+          "pair_medians_us": [
+            {
+              "baseline_us": 51420.15,
+              "nodusfs_us": 7983.85,
+              "pair": 0
+            },
+            {
+              "baseline_us": 50865.13,
+              "nodusfs_us": 7975.38,
+              "pair": 1
+            },
+            {
+              "baseline_us": 54161.58,
+              "nodusfs_us": 8042.75,
+              "pair": 2
+            },
+            {
+              "baseline_us": 51300.73,
+              "nodusfs_us": 7979.02,
+              "pair": 3
+            },
+            {
+              "baseline_us": 56857.19,
+              "nodusfs_us": 8022.81,
+              "pair": 4
+            }
+          ],
+          "ratio_direction": "baseline_median / nodusfs_median; above 1 means NodusFS faster",
+          "same_window_ratio": 6.517
+        },
+        {
+          "ambient": [
+            {
+              "label": "measured",
+              "load_15m": 1.64,
+              "load_1m": 2.55,
+              "load_5m": 2.11,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.55 2.11 1.64 }",
+              "rss_kb": 1761728,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.65,
+              "load_1m": 2.59,
+              "load_5m": 2.12,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.59 2.12 1.65 }",
+              "rss_kb": 1761760,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.65,
+              "load_1m": 2.59,
+              "load_5m": 2.12,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.59 2.12 1.65 }",
+              "rss_kb": 1764960,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.65,
+              "load_1m": 2.59,
+              "load_5m": 2.12,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.59 2.12 1.65 }",
+              "rss_kb": 1767728,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.65,
+              "load_1m": 2.46,
+              "load_5m": 2.1,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.46 2.10 1.65 }",
+              "rss_kb": 1770384,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            }
+          ],
+          "baseline": "git_clone_shared",
+          "baseline_op": "git clone --shared + rm -rf per session (the discard lifecycle)",
+          "baseline_stats": {
+            "max_us": 62182.71,
+            "median_us": 51077.44,
+            "min_us": 49378.71,
+            "n": 40,
+            "ops_per_s": 19.4,
+            "p95_us": 52886.83
+          },
+          "baseline_title": "git clone --shared: checkout flow with object sharing (each clone still writes a full working tree)",
+          "caveat": null,
+          "gate_status": "pass",
+          "gates": [
+            "E3"
+          ],
+          "label": "measured",
+          "nodusfs": {
+            "max_us": 69026.42,
+            "median_us": 7992.46,
+            "min_us": 6045.08,
+            "n": 40,
+            "ops_per_s": 81.6,
+            "p95_us": 37709.0
+          },
+          "nodusfs_op": "open + one 4 KiB write + drop, per session (drop IS teardown: journal record, overlay released, references released)",
+          "pair_medians_us": [
+            {
+              "baseline_us": 50436.52,
+              "nodusfs_us": 7983.85,
+              "pair": 0
+            },
+            {
+              "baseline_us": 51357.69,
+              "nodusfs_us": 7975.38,
+              "pair": 1
+            },
+            {
+              "baseline_us": 51201.29,
+              "nodusfs_us": 8042.75,
+              "pair": 2
+            },
+            {
+              "baseline_us": 50786.02,
+              "nodusfs_us": 7979.02,
+              "pair": 3
+            },
+            {
+              "baseline_us": 51790.02,
+              "nodusfs_us": 8022.81,
+              "pair": 4
+            }
+          ],
+          "ratio_direction": "baseline_median / nodusfs_median; above 1 means NodusFS faster",
+          "same_window_ratio": 6.391
+        },
+        {
+          "ambient": [
+            {
+              "label": "measured",
+              "load_15m": 1.64,
+              "load_1m": 2.55,
+              "load_5m": 2.11,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.55 2.11 1.64 }",
+              "rss_kb": 1761728,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.65,
+              "load_1m": 2.59,
+              "load_5m": 2.12,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.59 2.12 1.65 }",
+              "rss_kb": 1761760,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.65,
+              "load_1m": 2.59,
+              "load_5m": 2.12,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.59 2.12 1.65 }",
+              "rss_kb": 1764960,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.65,
+              "load_1m": 2.59,
+              "load_5m": 2.12,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.59 2.12 1.65 }",
+              "rss_kb": 1767728,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.65,
+              "load_1m": 2.46,
+              "load_5m": 2.1,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.46 2.10 1.65 }",
+              "rss_kb": 1770384,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            }
+          ],
+          "baseline": "cp_r",
+          "baseline_op": "cp -R + rm -rf per session (the discard lifecycle)",
+          "baseline_stats": {
+            "max_us": 68880.58,
+            "median_us": 59955.54,
+            "min_us": 58737.21,
+            "n": 40,
+            "ops_per_s": 16.5,
+            "p95_us": 63243.21
+          },
+          "baseline_title": "cp -R: full tree copy (every byte rewritten)",
+          "caveat": null,
+          "gate_status": "pass",
+          "gates": [
+            "E3"
+          ],
+          "label": "measured",
+          "nodusfs": {
+            "max_us": 69026.42,
+            "median_us": 7992.46,
+            "min_us": 6045.08,
+            "n": 40,
+            "ops_per_s": 81.6,
+            "p95_us": 37709.0
+          },
+          "nodusfs_op": "open + one 4 KiB write + drop, per session (drop IS teardown: journal record, overlay released, references released)",
+          "pair_medians_us": [
+            {
+              "baseline_us": 60101.17,
+              "nodusfs_us": 7983.85,
+              "pair": 0
+            },
+            {
+              "baseline_us": 60198.06,
+              "nodusfs_us": 7975.38,
+              "pair": 1
+            },
+            {
+              "baseline_us": 59944.94,
+              "nodusfs_us": 8042.75,
+              "pair": 2
+            },
+            {
+              "baseline_us": 60306.25,
+              "nodusfs_us": 7979.02,
+              "pair": 3
+            },
+            {
+              "baseline_us": 59955.54,
+              "nodusfs_us": 8022.81,
+              "pair": 4
+            }
+          ],
+          "ratio_direction": "baseline_median / nodusfs_median; above 1 means NodusFS faster",
+          "same_window_ratio": 7.502
+        },
+        {
+          "ambient": [
+            {
+              "label": "measured",
+              "load_15m": 1.64,
+              "load_1m": 2.55,
+              "load_5m": 2.11,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.55 2.11 1.64 }",
+              "rss_kb": 1761728,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.65,
+              "load_1m": 2.59,
+              "load_5m": 2.12,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.59 2.12 1.65 }",
+              "rss_kb": 1761760,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.65,
+              "load_1m": 2.59,
+              "load_5m": 2.12,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.59 2.12 1.65 }",
+              "rss_kb": 1764960,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.65,
+              "load_1m": 2.59,
+              "load_5m": 2.12,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.59 2.12 1.65 }",
+              "rss_kb": 1767728,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 1.65,
+              "load_1m": 2.46,
+              "load_5m": 2.1,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 2.46 2.10 1.65 }",
+              "rss_kb": 1770384,
+              "swap": "vm.swapusage: total = 2048.00M  used = 742.81M  free = 1305.19M  (encrypted)"
+            }
+          ],
+          "baseline": "cp_c",
+          "baseline_op": "cp -c + rm -rf per session (the discard lifecycle)",
+          "baseline_stats": {
+            "max_us": 39515.25,
+            "median_us": 26936.96,
+            "min_us": 25277.17,
+            "n": 40,
+            "ops_per_s": 36.5,
+            "p95_us": 29148.33
+          },
+          "baseline_title": "cp -c: APFS clonefile (block-level COW clone, same volume)",
+          "caveat": null,
+          "gate_status": "pass",
+          "gates": [
+            "E3"
+          ],
+          "label": "measured",
+          "nodusfs": {
+            "max_us": 69026.42,
+            "median_us": 7992.46,
+            "min_us": 6045.08,
+            "n": 40,
+            "ops_per_s": 81.6,
+            "p95_us": 37709.0
+          },
+          "nodusfs_op": "open + one 4 KiB write + drop, per session (drop IS teardown: journal record, overlay released, references released)",
+          "pair_medians_us": [
+            {
+              "baseline_us": 26164.96,
+              "nodusfs_us": 7983.85,
+              "pair": 0
+            },
+            {
+              "baseline_us": 28171.9,
+              "nodusfs_us": 7975.38,
+              "pair": 1
+            },
+            {
+              "baseline_us": 26087.21,
+              "nodusfs_us": 8042.75,
+              "pair": 2
+            },
+            {
+              "baseline_us": 28523.21,
+              "nodusfs_us": 7979.02,
+              "pair": 3
+            },
+            {
+              "baseline_us": 26558.85,
+              "nodusfs_us": 8022.81,
+              "pair": 4
+            }
+          ],
+          "ratio_direction": "baseline_median / nodusfs_median; above 1 means NodusFS faster",
+          "same_window_ratio": 3.37
+        }
+      ],
+      "sides": [
+        {
+          "baseline": "apfs",
+          "family": "fs",
+          "status": "measured"
+        },
+        {
+          "baseline": "tmpfs",
+          "family": "fs",
+          "status": "measured"
+        },
+        {
+          "baseline": "git_worktree",
+          "family": "git",
+          "status": "measured"
+        },
+        {
+          "baseline": "git_clone_shared",
+          "family": "git",
+          "status": "measured"
+        },
+        {
+          "baseline": "cp_r",
+          "family": "copy",
+          "status": "measured"
+        },
+        {
+          "baseline": "cp_c",
+          "family": "copy",
+          "status": "measured"
+        },
+        {
+          "baseline": "journal_on",
+          "family": "control",
+          "reason": "this control exists to isolate the journal's cost on the write paths; the other rows are the apfs/tmpfs/copy/git set",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "journal_off",
+          "family": "control",
+          "reason": "this control exists to isolate the journal's cost on the write paths; the other rows are the apfs/tmpfs/copy/git set",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "uds_echo",
+          "family": "control",
+          "reason": "this control exists to price the bus row's transport floor; every other op is carried by the filesystem rows",
+          "status": "not_applicable"
+        }
+      ],
+      "subject_op": "open + one 4 KiB write + drop per session",
+      "title": "teardown cost (discard one session)",
+      "wall_s": 9.9,
+      "warmup_rule": "one untimed warmup run per side per workload before the timed pairs; fixtures are built before the timed window; content seeds are pair-scoped so no run dedups against an earlier run inside the store",
+      "workload": "W_TEARDOWN"
+    }
+  }
+}
