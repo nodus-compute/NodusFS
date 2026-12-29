@@ -350,6 +350,45 @@ bounded path universe, that resolving a merge yields a valid tree, keeps every u
 base entries, and that base plus a diff equals the desired tree inside the pushed prefixes. Its source anchors fail
 if the code they describe changes.
 
+## The Linux mount
+
+`nodusfs mount` (Linux, `cargo build --release --features mount`) serves a tree layer as a read-write
+directory through FUSE, with no copy up front:
+
+```sh
+nodusfs mount --store /var/lib/nodusfs --upper /tmp/upper --ns my-workspace \
+  --layer-out /tmp/new-layer --publish-ns my-workspace /mnt/ws
+# ... use /mnt/ws ...
+fusermount3 -u /mnt/ws        # seals the tree into a new layer and publishes the diff
+```
+
+- Mounting is instant: the namespace (directories, names, hard links, symlinks, the executable bit)
+  is an in-memory table built from the manifest. Files nobody writes are read from their chunks, which
+  every mount of the layer shares.
+- The first write, truncate or `O_TRUNC` open copies the file up into the upper directory on local
+  disk. Unlinked files stay readable through open handles until the last one closes.
+- Unmount commits: the tree is sealed (unchanged files keep their chunks, so only written files are
+  hashed), checked with the same validation as every tree layer, and optionally published as a diff
+  against the base onto a namespace head.
+- Like every tree layer it keeps no owners, other mode bits or times. Inodes belong to the mounting user.
+
+Measured in a Linux 6.8 container (arm64, colima) against the same container's native disk:
+
+| Workload | Mount | Native |
+|---|---|---|
+| `cargo build` of a fresh crate | 0.09 s | 0.07 s |
+| Read 5,061 files (550 MB) | 0.45 s | 0.08 s |
+| `cp -a` of the same 5,061 files into the mount | 1.26 s | 0.14 s |
+| `rm -rf` of them | 0.48 s | 0.05 s |
+| Unmount and commit | 0.06 s | n/a |
+
+Per-file metadata work pays the FUSE round trip on kernels without passthrough (before 6.9), so a job
+that writes thousands of small files is faster on a materialized tree (`nodusfs materialize` or `pull`).
+The mount fits workspaces that are read far more than written, and forks that should start instantly.
+`proofs/prove_mount.py` checks the namespace rules (link counts, no directory cycles, no data deleted
+under an open handle, the base layer is never written, every commit is a valid tree) over every
+sequence of up to 7 operations.
+
 ## Design doc
 
 [docs/nodusfs.md](docs/nodusfs.md) is the full design: architecture, the

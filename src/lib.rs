@@ -14,6 +14,8 @@ pub use store::{NodusStore, open_session_on};
 pub mod chunk;
 pub mod journal;
 pub mod layer;
+#[cfg(all(target_os = "linux", feature = "mount"))]
+pub mod mount;
 pub mod net;
 pub mod posix;
 pub mod segments;

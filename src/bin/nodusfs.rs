@@ -9,6 +9,8 @@
 //!   nodusfs token --secret-file FILE --ns NS --perm r|rw
 //!   nodusfs pull --url URL --token-file FILE --root DIR --index FILE [--owner UID:GID] [--skip-existing]
 //!                [--jobs N] [--max-mib N]
+//!   nodusfs mount --store DIR --upper DIR [--layer ID | --ns NS] [--layer-out FILE] [--publish-ns NS] [--threads N]
+//!                MOUNTPOINT                     (Linux, built with --features mount; commits on unmount)
 //!   nodusfs push --url URL --token-file FILE --root DIR --index FILE [--jobs N] [--max-upload-mib N] PREFIX...
 
 use nodusfs::net;
@@ -139,6 +141,24 @@ fn main() {
             eprintln!("nodusfs: pushed {} upserts, {} deletes, {} new chunks ({} bytes), layer {} in {:.2}s",
                 r.upserts, r.deletes, r.uploaded_chunks, r.uploaded_bytes, r.layer.as_deref().unwrap_or("unchanged"),
                 t.elapsed().as_secs_f64());
+        }
+        #[cfg(all(target_os = "linux", feature = "mount"))]
+        "mount" => {
+            let [mp] = &a.rest[..] else { die("usage: nodusfs mount --store DIR --upper DIR [--layer ID | --ns NS] MOUNTPOINT") };
+            let st = store(&a.req("store"));
+            let layer = match (a.opts.get("layer"), a.opts.get("ns")) {
+                (Some(l), _) => Some(LayerId(l.clone())),
+                (None, Some(ns)) => st.swarm_head(ns).unwrap_or_else(|e| die(e)),
+                (None, None) => None,
+            };
+            let commit = nodusfs::mount::Commit {
+                layer_out: a.opts.get("layer-out").map(PathBuf::from),
+                publish_ns: a.opts.get("publish-ns").cloned(),
+            };
+            let fs = nodusfs::mount::MountFs::new(st, layer.as_ref(), std::path::Path::new(&a.req("upper")), commit)
+                .unwrap_or_else(|e| die(e));
+            eprintln!("nodusfs: mounted {} at {mp} in {:.3}s", layer.as_ref().map_or("an empty tree".into(), |l| l.0.clone()), t.elapsed().as_secs_f64());
+            nodusfs::mount::mount(fs, std::path::Path::new(mp), a.num("threads", 4) as usize).unwrap_or_else(|e| die(e));
         }
         _ => die(format!("unknown command {cmd}")),
     }
