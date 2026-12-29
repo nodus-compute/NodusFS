@@ -518,6 +518,7 @@ pub fn host_specs() -> Value {
         "cpu": cpu,
         "cores": cores,
         "mem_bytes": mem_bytes,
+        "toolchain": rustc_version(),
         "label": "measured",
     })
 }
