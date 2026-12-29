@@ -376,77 +376,138 @@ impl Drop for Session {
 
 impl Session {
     /// Move this session's chunk references into a new layer's durable
-    /// references (shared by commit and commit_to_swarm).
+    /// references (shared by commit and commit_to_swarm). The whole
+    /// manifest transfers in ONE acquisition of the store's refs mutex;
+    /// the session's own floating map mirrors the same per-occurrence
+    /// accounting without touching the shared lock again.
     fn transfer_refs_for(&mut self, manifest: &LayerManifest) {
+        let mut items: Vec<(Addr, bool)> = Vec::new();
         for e in &manifest.entries {
             for c in &e.chunks {
-                if self.floating.get(c).copied().unwrap_or(0) > 0 {
-                    self.store.transfer_floating_to_layer(c);
+                let had = self.floating.get(c).copied().unwrap_or(0) > 0;
+                if had {
                     let n = self.floating.get_mut(c).unwrap();
                     *n -= 1;
                     if *n == 0 {
                         self.floating.remove(c);
                     }
-                } else {
-                    self.store.transfer_floating_to_layer(c);
                 }
+                items.push((c.clone(), had));
             }
         }
+        self.store.transfer_refs_batch(&items);
+    }
+
+    /// Move this session's chunk references into the published layer and
+    /// adopt the new head: the session sits on the published state with a
+    /// clean overlay (shared by both publish shapes).
+    fn adopt_swarm_publish(&mut self, manifest: std::sync::Arc<LayerManifest>) -> Result<crate::LayerId, FsError> {
+        self.transfer_refs_for(&manifest);
+        let id = manifest.layer.clone();
+        self.base = Some(id.clone());
+        self.base_manifest = Some(self.store.manifest_for(&id)?);
+        self.pack = None;
+        self.overlay.clear();
+        self.stats.borrow_mut().commits += 1;
+        let seq = self.next_seq();
+        let ns = self.swarm_ns.clone().unwrap_or_default();
+        self.store.record_journal_op(&self.session_id, seq, "swarm_publish", &ns, &[], 0);
+        Ok(id)
     }
 
     /// Merge the session's overlay onto an arbitrary base manifest — the
     /// write-wins/deletes-remove logic commit() and publish share.
     fn merged_entries(&self, base_manifest: Option<&LayerManifest>) -> Vec<crate::layer::EntryManifest> {
-        let mut entries: Vec<crate::layer::EntryManifest> = Vec::new();
-        let mut overlaid: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        let (upserts, deletes) = self.overlay_ops();
+        crate::store::merge_overlay(base_manifest, &upserts, &deletes)
+    }
+
+    /// The overlay as publish ops: upserts (writes + appends, non-deleted)
+    /// and deletes. The form the swarm publish path hands the store so the
+    /// merge runs against the CURRENT head inside the publish lock.
+    fn overlay_ops(&self) -> (Vec<crate::layer::EntryManifest>, Vec<String>) {
+        let mut upserts: Vec<crate::layer::EntryManifest> = Vec::new();
+        let mut deletes: Vec<String> = Vec::new();
         for (p, e) in &self.overlay {
-            overlaid.insert(p.clone());
-            if !e.deleted {
-                entries.push(crate::layer::EntryManifest {
+            if e.deleted {
+                deletes.push(p.clone());
+            } else {
+                upserts.push(crate::layer::EntryManifest {
                     path: p.clone(),
                     chunks: e.chunks.clone(),
                     size: e.size,
                 });
             }
         }
-        if let Some(m) = base_manifest {
-            for e in &m.entries {
-                if !overlaid.contains(&e.path) {
-                    entries.push(e.clone());
-                }
-            }
-        }
-        entries
+        (upserts, deletes)
     }
 }
 
 impl crate::SwarmView for Session {
     /// The FS bus's send side: publish the overlay onto the namespace's
-    /// CURRENT head, rebasing on conflict so concurrent writers converge.
-    /// Wakes every waiter via the bus on success.
-    fn commit_to_swarm(&mut self) -> Result<crate::LayerId, FsError> {
+    /// CURRENT head so concurrent writers converge. Wakes every waiter via
+    /// the bus on success.
+    ///
+    /// Publish-scoped rebase (the CAS retry storm fix): the merge against
+    /// the current head runs inside the namespace's publish critical
+    /// section, so a publisher never races a head move and never retries.
+    /// The optimistic loop's bounded exponential backoff with jitter stays
+    /// on the one path that still CASes against a observed head (the
+    /// work-claim). NODUSFS_PUBLISH_REBASE=0 restores the old optimistic
+    /// build-then-CAS loop for per-change attribution in the bench.
+    ///
+    /// Group commit is unchanged: ONE batched fdatasync covers every
+    /// writer whose frames are already in the segment, then the publish
+    /// runs sync-free because a rebase adds no new frames.
+    fn commit_to_swarm(&mut self) -> Result<crate::LayerId, crate::FsError> {
         let ns = match &self.swarm_ns {
             Some(ns) => ns.clone(),
-            None => return Err(FsError::BadLayer("session was not opened on a swarm namespace".into())),
+            None => return Err(crate::FsError::BadLayer("session was not opened on a swarm namespace".into())),
         };
-        // CAS retry loop: publish optimistically, rebase on the new head when
-        // another writer commits first. The bound is generous (16+ concurrent
-        // writers on one namespace race this) and backoff de-synchronizes the
-        // losers so contention resolves instead of living in the retry loop.
-        //
-        // Group commit: ONE batched fdatasync covers every writer whose
-        // frames are already in the segment, then the CAS loop runs
-        // sync-free: a rebase adds no new frames, so the first sync's
-        // durability covers every retry. The per-publish shape (a plain
-        // sync inside swarm_commit plus the post-publish one) stays behind
-        // NODUSFS_GROUP_COMMIT=0 for per-change attribution in the bench.
         let grouped = std::env::var("NODUSFS_GROUP_COMMIT").as_deref() != Ok("0");
-        if grouped {
-            self.store.sync_data_grouped()?;
+        let rebase = std::env::var("NODUSFS_PUBLISH_REBASE").as_deref() != Ok("0");
+        if rebase {
+            // Publish-scoped rebase: the durability point runs first (the
+            // cohort-gated group sync when group commit is on; the plain
+            // per-publish fdatasync when it is off), then ONE merge
+            // against the current head inside the publish critical
+            // section. The overlay merge ops are collected OUTSIDE the
+            // lock (no user code under the store's locks); the drain guard
+            // keeps the gate closed until this head move completes.
+            let drain = if grouped {
+                let t0 = std::time::Instant::now();
+                let guard = self.store.swarm_publish_sync()?;
+                self.stats.borrow_mut().swarm_sync_wait_us += t0.elapsed().as_micros() as u64;
+                Some(guard)
+            } else {
+                self.store.sync_data()?;
+                None
+            };
+            let (upserts, deletes) = self.overlay_ops();
+            let t0 = std::time::Instant::now();
+            let published = self.store.publish_rebase(&ns, upserts, &deletes);
+            drop(drain);
+            let (id, manifest) = published?;
+            self.stats.borrow_mut().swarm_publish_us += t0.elapsed().as_micros() as u64;
+            let t0 = std::time::Instant::now();
+            self.adopt_swarm_publish(manifest)?;
+            self.stats.borrow_mut().swarm_adopt_us += t0.elapsed().as_micros() as u64;
+            return Ok(id);
         }
+        if grouped {
+            let t0 = std::time::Instant::now();
+            self.store.sync_data_grouped()?;
+            self.stats.borrow_mut().swarm_sync_wait_us += t0.elapsed().as_micros() as u64;
+        }
+        // Optimistic CAS retry loop (the pre-rebase shape): publish
+        // optimistically, rebase on the new head when another writer
+        // commits first. The bound is generous (16+ concurrent writers on
+        // one namespace race this) and backoff de-synchronizes the losers
+        // so contention resolves instead of living in the retry loop.
         let mut backoff_us = 200u64;
         let mut rng_state = 0x9e3779b97f4a7c15u64;
         for _ in 0..128 {
+            self.stats.borrow_mut().swarm_cas_attempts += 1;
             let head = self.store.swarm_head(&ns)?;
             let head_manifest = match &head {
                 Some(h) => Some(self.store.manifest_for(h)?),
@@ -455,9 +516,9 @@ impl crate::SwarmView for Session {
             let manifest = crate::layer::LayerManifest::build(self.merged_entries(head_manifest.as_deref()));
             let expected = head.clone();
             let result = if grouped {
-                self.store.publish_cas(&ns, manifest.clone(), expected.as_ref())
+                self.store.publish_cas(&ns, manifest, expected.as_ref())
             } else {
-                self.store.swarm_commit(&ns, manifest.clone(), expected.as_ref())
+                self.store.swarm_commit(&ns, manifest, expected.as_ref())
             };
             match result {
                 Ok(id) => {
@@ -466,16 +527,10 @@ impl crate::SwarmView for Session {
                         // per-publish fdatasync after the head move.
                         self.store.sync_data()?;
                     }
-                    // Adopt the published state: the session now sits on
-                    // the new head with a clean overlay.
-                    self.transfer_refs_for(&manifest);
-                    self.base = Some(id.clone());
-                    self.base_manifest = Some(self.store.manifest_for(&id)?);
-                    self.pack = None;
-                    self.overlay.clear();
-                    self.stats.borrow_mut().commits += 1;
-                    let seq = self.next_seq();
-                    self.store.record_journal_op(&self.session_id, seq, "swarm_publish", &ns, &[], 0);
+                    let t0 = std::time::Instant::now();
+                    let m = self.store.manifest_for(&id)?;
+                    self.adopt_swarm_publish(m)?;
+                    self.stats.borrow_mut().swarm_adopt_us += t0.elapsed().as_micros() as u64;
                     return Ok(id);
                 }
                 Err(FsError::BadLayer(_)) => {
@@ -803,6 +858,7 @@ mod swarm_tests {
 mod swarm_publish_tests {
     use super::*;
     use crate::{AgentFs, AgentView, StoreConfig, SwarmView};
+    use std::sync::Barrier;
 
     fn store(dir: &std::path::Path) -> Arc<NodusStore> {
         let mut cfg = StoreConfig::new(dir.join("store"));
@@ -850,6 +906,83 @@ mod swarm_publish_tests {
         a.commit_to_swarm().unwrap();
         // The base entry's chunks were shared into the new head, not copied.
         assert_eq!(s.stats().chunks, before + 1, "only the new content is stored");
+    }
+
+    #[test]
+    fn publish_scoped_rebase_loses_no_updates_under_concurrency() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(dir.path());
+        let writers = 8usize;
+        let msgs = 6usize;
+        let barrier = Arc::new(Barrier::new(writers));
+        let mut handles = Vec::new();
+        for w in 0..writers {
+            let s = s.clone();
+            let barrier = barrier.clone();
+            handles.push(std::thread::spawn(move || {
+                let mut v = crate::store::open_session_on(&s, None).unwrap();
+                v.swarm_ns = Some("crew".into());
+                barrier.wait();
+                for i in 0..msgs {
+                    let body = format!("payload w{w} msg{i}");
+                    v.write(&format!("w{w}/msg-{i:02}.bin"), body.as_bytes()).unwrap();
+                    v.commit_to_swarm().unwrap();
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        // Every publish landed: the head carries all 48 writer entries and
+        // nothing else (no session had a base layer).
+        let head = s.swarm_head("crew").unwrap().unwrap();
+        let m = s.manifest_for(&head).unwrap();
+        let from_writers = m.entries.iter().filter(|e| e.path.starts_with("w")).count();
+        assert_eq!(from_writers, writers * msgs, "no lost update under contention");
+        // The bus generation moved once per publish.
+        assert_eq!(s.swarm_generation() as usize, writers * msgs);
+    }
+
+    #[test]
+    fn head_registry_seeds_from_file_and_publish_merges_deletes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("store");
+        let mut cfg = StoreConfig::new(root.clone());
+        cfg.use_pack = false;
+        let s = NodusStore::open(cfg).unwrap();
+        let mut a = crate::store::open_session_on(&s, None).unwrap();
+        a.swarm_ns = Some("crew".into());
+        a.write("msg/a.md", b"first message").unwrap();
+        a.commit_to_swarm().unwrap();
+        // A second store instance over the same root seeds its registry
+        // head from the head file (the durable artifact is authoritative).
+        let s2 = {
+            let mut cfg2 = StoreConfig::new(root);
+            cfg2.use_pack = false;
+            NodusStore::open(cfg2).unwrap()
+        };
+        assert_eq!(
+            s2.swarm_head("crew").unwrap(),
+            s.swarm_head("crew").unwrap(),
+            "the registry head must match the head file across instances"
+        );
+        // A publisher whose overlay deletes a path removes it from the head.
+        // (All writes below go through one instance: the registry head is
+        // authoritative within its process, the head file is the durable
+        // artifact; multi-process access to one store root goes through the
+        // service, the same single-writer shape the bus generation uses.)
+        let mut b = crate::store::open_session_on(&s2, s2.swarm_head("crew").unwrap()).unwrap();
+        b.swarm_ns = Some("crew".into());
+        b.write("msg/b.md", b"second message").unwrap();
+        b.commit_to_swarm().unwrap();
+        let mut c = crate::store::open_session_on(&s2, s2.swarm_head("crew").unwrap()).unwrap();
+        c.swarm_ns = Some("crew".into());
+        c.delete("msg/a.md").unwrap();
+        c.commit_to_swarm().unwrap();
+        let head = s2.swarm_head("crew").unwrap().unwrap();
+        let m = s2.manifest_for(&head).unwrap();
+        assert!(m.lookup("msg/a.md").is_none(), "the deleted path leaves the head");
+        assert!(m.lookup("msg/b.md").is_some(), "the earlier publish survives");
     }
 }
 

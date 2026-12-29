@@ -153,17 +153,48 @@ pub(crate) struct Refs {
 /// join tickets, `done_epoch` marks every ticket a completed sync covers
 /// (invariant: ticket t is covered iff t <= done_epoch), `syncing` says a
 /// leader's fdatasync is in flight.
+/// Per-namespace swarm-head state (the publish-path pass): each namespace
+/// owns its publish lock and an in-memory head snapshot, so independent
+/// sessions contend only when they actually touch the same head. The head
+/// file stays the durable artifact (renamed on every publish); the memory
+/// snapshot is authoritative within the process, the same single-process
+/// assumption the bus generation counter already makes.
+#[derive(Debug, Default)]
+struct SwarmHead {
+    /// Serializes head CAS + publish for THIS namespace (sharded: two
+    /// namespaces publishing never block each other).
+    publish_lock: Mutex<()>,
+    /// The current head, served from memory. Seeded from the head file on
+    /// first read; updated on every publish under the publish lock.
+    head: Mutex<Option<LayerId>>,
+}
+
 #[derive(Debug, Default)]
 struct GroupSyncState {
     next_epoch: u64,
     done_epoch: u64,
     syncing: bool,
+    /// The cohort gate (the publish-path pass): covered swarm publishers
+    /// that have not finished their head move yet. A sync leader parks
+    /// while this is nonzero, so a cohort's publishes run in a window with
+    /// NO fdatasync in flight: on this device an APFS write+rename stalls
+    /// ~20 ms behind concurrent segment-sync churn (measured), so the
+    /// publish critical section must never overlap a sync.
+    drain: u64,
 }
 
 #[derive(Debug, Default)]
 struct GroupSync {
     state: Mutex<GroupSyncState>,
     cv: std::sync::Condvar,
+    /// Diagnostic accounting for the bench's attribution rows: how many
+    /// batched fdatasyncs ran and their total wall time (the aggregate
+    /// publish ceiling decomposes against these), plus the publish lock's
+    /// held time and the fast/rebase split of the speculative publish.
+    syncs: AtomicU64,
+    sync_ns: AtomicU64,
+    publish_holds: AtomicU64,
+    publish_hold_ns: AtomicU64,
 }
 
 pub struct NodusStore {
@@ -175,7 +206,12 @@ pub struct NodusStore {
     swarm_gen: Mutex<u64>,
     swarm_cv: std::sync::Condvar,
     /// Serializes swarm-head CAS: read-modify-write of `swarms/<ns>/head`.
+    /// The fallback publish lock when the per-namespace head registry is
+    /// off (NODUSFS_HEAD_REGISTRY=0, the pre-registry shape).
     swarm_lock: Mutex<()>,
+    /// The per-namespace head registry: publish lock + in-memory head per
+    /// namespace (the publish-path pass; see SwarmHead).
+    swarm_heads: Mutex<HashMap<String, Arc<SwarmHead>>>,
     /// Serializes pack builds: concurrent swarm_open calls on the same head
     /// must not each build (or race) the same layer's pack.
     pack_build: Mutex<()>,
@@ -213,6 +249,7 @@ impl NodusStore {
             swarm_gen: Mutex::new(0),
             swarm_cv: std::sync::Condvar::new(),
             swarm_lock: Mutex::new(()),
+            swarm_heads: Mutex::new(HashMap::new()),
             pack_build: Mutex::new(()),
             ram: Mutex::new(RamTier::new(budget)),
             refs: Mutex::new(Refs::default()),
@@ -315,16 +352,36 @@ impl NodusStore {
     /// leader dups the fd and syncs without pinning the segments mutex.
     /// The durability ordering contract is unchanged: the segment syncs
     /// before the caller's manifest publish.
+    ///
+    /// Cohort gate + linger (the publish-path pass): a sync leader parks
+    /// while covered publishers are still draining their head moves (see
+    /// GroupSyncState::drain), so the cohort's publishes run with no
+    /// fdatasync in flight, and a leader that finds peers in flight parks
+    /// for a bounded window (NODUSFS_SYNC_LINGER_US, 0 = off) before
+    /// capturing the batch's upper ticket, so one fdatasync carries the
+    /// cohort. Every ticket the captured upper bound covers already had
+    /// its frames in the file when the sync started.
     pub(crate) fn sync_data_grouped(&self) -> Result<(), FsError> {
+        self.grouped_sync(false).map(|_| ())
+    }
+
+    fn grouped_sync(&self, swarm_drain: bool) -> Result<(), FsError> {
         let my = {
             let mut s = self.group.state.lock().unwrap();
             s.next_epoch += 1;
             s.next_epoch
         };
+        let linger_us = Self::sync_linger_us();
         loop {
             let hi = {
                 let mut s = self.group.state.lock().unwrap();
                 if s.done_epoch >= my {
+                    if swarm_drain {
+                        // Covered: join the publish drain cohort. The gate
+                        // holds the next sync until this writer's head
+                        // move completes (the guard's Drop).
+                        s.drain += 1;
+                    }
                     return Ok(());
                 }
                 if s.syncing {
@@ -334,19 +391,42 @@ impl NodusStore {
                     s = self.group.cv.wait_while(s, |st| st.done_epoch < my && st.syncing).unwrap();
                     continue;
                 }
+                if s.drain > 0 {
+                    // The cohort gate: covered publishers are still moving
+                    // the head. Wait for the drain to finish so this sync
+                    // never overlaps a publish's file I/O.
+                    s = self.group.cv.wait_while(s, |st| st.drain > 0).unwrap();
+                    continue;
+                }
                 // I lead this batch. Every ticket handed out so far
                 // (1..=next_epoch) joined under this same mutex after its
                 // frames were written, so one sync covers them all.
                 s.syncing = true;
-                let hi = s.next_epoch;
+                let peers_in_flight = s.next_epoch > my;
                 drop(s);
+                // Cohort linger: when peers hold tickets, park for a
+                // bounded window BEFORE capturing the batch upper ticket,
+                // so their syncs join THIS fdatasync. No locks held.
+                if linger_us > 0 && peers_in_flight {
+                    std::thread::sleep(std::time::Duration::from_micros(linger_us));
+                }
+                let hi = {
+                    let s = self.group.state.lock().unwrap();
+                    s.next_epoch
+                };
                 hi
             };
             let res = {
                 let seg = self.segments.lock().unwrap();
                 match seg.writer_file() {
                     Some(f) => match f.try_clone() {
-                        Ok(dup) => dup.sync_data().map_err(FsError::Io),
+                        Ok(dup) => {
+                            let t0 = std::time::Instant::now();
+                            let r = dup.sync_data().map_err(FsError::Io);
+                            self.group.syncs.fetch_add(1, Ordering::Relaxed);
+                            self.group.sync_ns.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                            r
+                        }
                         Err(e) => Err(FsError::Io(e)),
                     },
                     None => Ok(()), // nothing in the open tail: nothing to sync
@@ -360,6 +440,17 @@ impl NodusStore {
             self.group.cv.notify_all();
             res?;
         }
+    }
+
+    /// The cohort-linger window in microseconds (0 = off, the shipped
+    /// default: with the gate in place the window measured parity to
+    /// slightly negative, so it stays an attribution knob). The env
+    /// override follows the repo's toggle convention.
+    fn sync_linger_us() -> u64 {
+        std::env::var("NODUSFS_SYNC_LINGER_US")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
     }
 
     /// Read one chunk: RAM tier first, then the segment store, then the
@@ -408,6 +499,25 @@ impl NodusStore {
             *e -= 1;
         }
         *r.layer.entry(addr.clone()).or_default() += 1;
+    }
+
+    /// Transfer a whole manifest's chunk references in ONE acquisition of
+    /// the refs mutex (the publish-path pass: the per-chunk loop took the
+    /// shared mutex twice per chunk, the measured adopt-stage cost under
+    /// concurrent publishers). `had_floating` mirrors the caller's own
+    /// floating bookkeeping so the store's map stays in lockstep.
+    pub(crate) fn transfer_refs_batch(&self, items: &[(Addr, bool)]) {
+        let mut r = self.refs.lock().unwrap();
+        for (addr, had_floating) in items {
+            if *had_floating {
+                if let Some(e) = r.floating.get_mut(addr) {
+                    if *e > 0 {
+                        *e -= 1;
+                    }
+                }
+            }
+            *r.layer.entry(addr.clone()).or_default() += 1;
+        }
     }
 
     /// Release one floating reference (session drop of an uncommitted write).
@@ -548,15 +658,53 @@ impl NodusStore {
 
     // ---- swarm namespace primitives (v1, additive) ---------------------------
 
-    fn swarm_ns_path(&self, ns: &str) -> PathBuf {
-        let safe: String = ns.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
-        self.cfg.root.join("swarms").join(safe)
+    /// The sanitized namespace key (the same mapping the head path uses).
+    fn swarm_ns_key(ns: &str) -> String {
+        ns.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect()
     }
 
-    /// The swarm's current layer — the head every crew session opens on.
-    pub fn swarm_head(&self, ns: &str) -> Result<Option<LayerId>, FsError> {
-        let p = self.swarm_ns_path(ns).join("head");
-        match std::fs::read_to_string(&p) {
+    fn swarm_ns_path(&self, ns: &str) -> PathBuf {
+        self.cfg.root.join("swarms").join(Self::swarm_ns_key(ns))
+    }
+
+    /// True unless the head registry is toggled off for per-change
+    /// attribution (the repo's env-toggle convention:
+    /// NODUSFS_HEAD_REGISTRY=0 runs the pre-registry shape, a global
+    /// publish lock plus a head-file read per look).
+    fn head_registry_on() -> bool {
+        std::env::var("NODUSFS_HEAD_REGISTRY").as_deref() != Ok("0")
+    }
+
+    /// The namespace's registry entry (created on first use). The Arc is
+    /// handed out so a publish holds the entry's locks without holding the
+    /// registry's map lock.
+    fn swarm_head_entry(&self, ns: &str) -> Arc<SwarmHead> {
+        let mut m = self.swarm_heads.lock().unwrap();
+        m.entry(Self::swarm_ns_key(ns))
+            .or_insert_with(|| {
+                Arc::new(SwarmHead {
+                    publish_lock: Mutex::new(()),
+                    head: Mutex::new(None),
+                })
+            })
+            .clone()
+    }
+
+    /// The publish lock for a namespace: the per-ns entry's lock when the
+    /// registry is on, the global swarm lock when off. Returns the entry
+    /// (None when the registry is off) so the publish tail updates the
+    /// memory head only when it is authoritative.
+    fn swarm_publish_entry(&self, ns: &str) -> Option<Arc<SwarmHead>> {
+        if Self::head_registry_on() {
+            Some(self.swarm_head_entry(ns))
+        } else {
+            None
+        }
+    }
+
+    /// Read a namespace's head file directly (the durable artifact).
+    fn read_head_file(ns_dir: &Path) -> Result<Option<LayerId>, FsError> {
+        match std::fs::read_to_string(ns_dir.join("head")) {
             Ok(s) => {
                 let id = s.trim().to_string();
                 if id.is_empty() {
@@ -568,6 +716,27 @@ impl NodusStore {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(FsError::Io(e)),
         }
+    }
+
+    /// The swarm's current head: the in-memory registry snapshot when the
+    /// registry is on (seeded from the head file on first read), the file
+    /// itself when off.
+    fn swarm_head_snapshot(&self, ns: &str) -> Result<Option<LayerId>, FsError> {
+        if Self::head_registry_on() {
+            let entry = self.swarm_head_entry(ns);
+            let mut h = entry.head.lock().unwrap();
+            if h.is_none() {
+                *h = Self::read_head_file(&self.swarm_ns_path(ns))?;
+            }
+            Ok(h.clone())
+        } else {
+            Self::read_head_file(&self.swarm_ns_path(ns))
+        }
+    }
+
+    /// The swarm's current layer — the head every crew session opens on.
+    pub fn swarm_head(&self, ns: &str) -> Result<Option<LayerId>, FsError> {
+        self.swarm_head_snapshot(ns)
     }
 
     /// Publish a manifest as the swarm namespace's new head (compare-and-
@@ -585,18 +754,23 @@ impl NodusStore {
         manifest: crate::layer::LayerManifest,
         expect: Option<&LayerId>,
     ) -> Result<LayerId, FsError> {
-        let _guard = self.swarm_lock.lock().unwrap();
         let bytes = serde_json::to_vec(&manifest).unwrap();
+        let entry = self.swarm_publish_entry(ns);
+        let _guard = match &entry {
+            Some(e) => e.publish_lock.lock().unwrap(),
+            None => self.swarm_lock.lock().unwrap(),
+        };
         self.cas_publish_locked(ns, manifest, expect, true, &bytes)
     }
 
-    /// The group-commit publish form: the SAME CAS + publish under the
-    /// swarm lock, minus the per-publish fdatasync. The caller already
-    /// synced through the group committer, so the durability ordering
-    /// (segment sync before manifest publish) holds; a CAS retry
-    /// re-publishes without a second sync because a rebase adds no new
-    /// frames. The manifest's JSON is encoded BEFORE the lock so the
-    /// critical section is write + rename only.
+    /// The optimistic-CAS publish form (the pre-rebase shape, kept behind
+    /// NODUSFS_PUBLISH_REBASE=0 for per-change attribution): the SAME CAS +
+    /// publish under the namespace publish lock, minus the per-publish
+    /// fdatasync. The caller already synced through the group committer, so
+    /// the durability ordering (segment sync before manifest publish)
+    /// holds; a CAS retry re-publishes without a second sync because a
+    /// rebase adds no new frames. The manifest's JSON is encoded BEFORE the
+    /// lock so the critical section is write + rename only.
     pub(crate) fn publish_cas(
         &self,
         ns: &str,
@@ -604,14 +778,72 @@ impl NodusStore {
         expect: Option<&LayerId>,
     ) -> Result<LayerId, FsError> {
         let bytes = serde_json::to_vec(&manifest).unwrap();
-        let _guard = self.swarm_lock.lock().unwrap();
-        self.cas_publish_locked(ns, manifest, expect, false, &bytes)
+        self.publish_cas_bytes(ns, manifest, expect, &bytes)
     }
 
-    /// CAS check, manifest publish, head move: the caller holds the swarm
-    /// lock. `sync` runs the plain per-publish fdatasync (the claim and
-    /// seed path: one publisher at a time under this lock, so there is no
-    /// batch to join there); group-committing callers pass false.
+    /// publish_cas with caller-supplied bytes.
+    pub(crate) fn publish_cas_bytes(
+        &self,
+        ns: &str,
+        manifest: crate::layer::LayerManifest,
+        expect: Option<&LayerId>,
+        bytes: &[u8],
+    ) -> Result<LayerId, FsError> {
+        let entry = self.swarm_publish_entry(ns);
+        let _guard = match &entry {
+            Some(e) => e.publish_lock.lock().unwrap(),
+            None => self.swarm_lock.lock().unwrap(),
+        };
+        self.cas_publish_locked(ns, manifest, expect, false, bytes)
+    }
+
+    /// The publish-scoped rebase (the CAS retry storm fix): the caller's
+    /// overlay is merged against the CURRENT head inside the namespace's
+    /// publish critical section, so a publisher never races a head move and
+    /// never retries: one merge, one build, one head move. The rebase adds
+    /// no new frames, so the durability point stays the caller's single
+    /// pre-publish group sync and the ordering (segment sync before
+    /// manifest publish) is unchanged. The section runs inside the cohort
+    /// gate's quiet window (see GroupSyncState::drain): no fdatasync is in
+    /// flight while covered publishers move the head, so the manifest
+    /// write and head rename never stall behind segment-sync churn. No
+    /// lock is held across user code: the caller collects its overlay
+    /// BEFORE calling (outside the lock) and adopts the published state
+    /// AFTER it returns.
+    pub(crate) fn publish_rebase(
+        &self,
+        ns: &str,
+        overlay: Vec<crate::layer::EntryManifest>,
+        deletes: &[String],
+    ) -> Result<(LayerId, std::sync::Arc<crate::layer::LayerManifest>), FsError> {
+        let entry = self.swarm_publish_entry(ns);
+        let _guard = match &entry {
+            Some(e) => e.publish_lock.lock().unwrap(),
+            None => self.swarm_lock.lock().unwrap(),
+        };
+        let hold = std::time::Instant::now();
+        self.group.publish_holds.fetch_add(1, Ordering::Relaxed);
+        let head = self.swarm_head_snapshot(ns)?;
+        let base: Option<std::sync::Arc<crate::layer::LayerManifest>> = match &head {
+            Some(h) => Some(self.manifest_for(h)?),
+            None => None,
+        };
+        let entries = merge_overlay(base.as_deref(), &overlay, deletes);
+        let manifest = crate::layer::LayerManifest::build(entries);
+        let bytes = serde_json::to_vec(&manifest).unwrap();
+        let result = self.write_and_publish_head(ns, manifest, false, &bytes);
+        self.group.publish_hold_ns
+            .fetch_add(hold.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        let id = result?;
+        let m = self.manifest_for(&id)?;
+        Ok((id, m))
+    }
+
+    /// CAS check, manifest publish, head move: the caller holds the
+    /// namespace publish lock. `sync` runs the plain per-publish fdatasync
+    /// (the claim and seed path: one publisher at a time under this lock,
+    /// so there is no batch to join there); group-committing callers pass
+    /// false.
     fn cas_publish_locked(
         &self,
         ns: &str,
@@ -620,7 +852,7 @@ impl NodusStore {
         sync: bool,
         bytes: &[u8],
     ) -> Result<LayerId, FsError> {
-        let current = self.swarm_head(ns)?;
+        let current = self.swarm_head_snapshot(ns)?;
         if let (Some(e), Some(c)) = (expect, &current) {
             if e != c {
                 return Err(FsError::BadLayer(format!(
@@ -628,6 +860,18 @@ impl NodusStore {
                 )));
             }
         }
+        self.write_and_publish_head(ns, manifest, sync, bytes)
+    }
+
+    /// The shared publish tail under the namespace publish lock: manifest
+    /// write (content-deduped), cache insert, head move.
+    fn write_and_publish_head(
+        &self,
+        ns: &str,
+        manifest: crate::layer::LayerManifest,
+        sync: bool,
+        bytes: &[u8],
+    ) -> Result<LayerId, FsError> {
         let id = manifest.layer.clone();
         let mpath = self.cfg.root.join("layers").join(format!("{}.json", id.0));
         if !mpath.exists() {
@@ -641,8 +885,8 @@ impl NodusStore {
         Ok(id)
     }
 
-    /// The shared publish tail: head rename, bus generation bump and wake,
-    /// journal record.
+    /// The shared publish tail: head rename, registry head update, bus
+    /// generation bump and wake, journal record.
     fn publish_head(&self, ns: &str, id: &LayerId) -> Result<(), FsError> {
         let dir = self.swarm_ns_path(ns);
         std::fs::create_dir_all(&dir)?;
@@ -650,6 +894,10 @@ impl NodusStore {
         let tmp = head.with_extension("tmp");
         std::fs::write(&tmp, format!("{}\n", id.0))?;
         std::fs::rename(&tmp, &head)?;
+        if Self::head_registry_on() {
+            let entry = self.swarm_head_entry(ns);
+            *entry.head.lock().unwrap() = Some(id.clone());
+        }
         // Bus wake: every waiter sees the new generation without polling.
         let mut gen = self.swarm_gen.lock().unwrap();
         *gen += 1;
@@ -748,11 +996,41 @@ impl NodusStore {
         let mut s = self.stats.lock().unwrap().store.clone();
         s.ram_bytes = self.ram.lock().unwrap().resident_bytes();
         s.sessions_open = self.sessions_open.load(Ordering::Relaxed);
+        s.group_syncs = self.group.syncs.load(Ordering::Relaxed);
+        s.group_sync_total_us = self.group.sync_ns.load(Ordering::Relaxed) / 1_000;
+        s.publish_lock_holds = self.group.publish_holds.load(Ordering::Relaxed);
+        s.publish_lock_hold_us = self.group.publish_hold_ns.load(Ordering::Relaxed) / 1_000;
         s
     }
 
     pub fn pack_hits(&self) -> u64 {
         self.stats.lock().unwrap().pack_hits
+    }
+
+    /// Take the swarm-publish ticket (the cohort gate): group-sync until
+    /// this writer's segment frames are durable, then join the drain
+    /// cohort. The caller publishes while the returned guard is alive;
+    /// dropping it decrements the gate and wakes parked sync leaders, so
+    /// the next batched sync starts only after every covered head move has
+    /// completed and never overlaps a publish's file I/O.
+    pub(crate) fn swarm_publish_sync(self: &Arc<Self>) -> Result<SwarmDrainGuard, FsError> {
+        self.grouped_sync(true)?;
+        Ok(SwarmDrainGuard { store: self.clone() })
+    }
+}
+
+/// One covered swarm publisher's drain slot (the cohort gate).
+pub(crate) struct SwarmDrainGuard {
+    store: Arc<NodusStore>,
+}
+
+impl Drop for SwarmDrainGuard {
+    fn drop(&mut self) {
+        let mut s = self.store.group.state.lock().unwrap();
+        s.drain = s.drain.saturating_sub(1);
+        if s.drain == 0 {
+            self.store.group.cv.notify_all();
+        }
     }
 }
 
@@ -800,6 +1078,28 @@ fn walk_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), FsE
         }
     }
     Ok(())
+}
+
+/// Merge a session's overlay ops onto a base manifest: the write-wins /
+/// deletes-remove logic shared by commit and the swarm publish paths. The
+/// overlay's upserts win per path; a delete removes the base entry; base
+/// entries the overlay never touched pass through (chunk lists are shared,
+/// not copied).
+pub(crate) fn merge_overlay(
+    base: Option<&crate::layer::LayerManifest>,
+    upserts: &[crate::layer::EntryManifest],
+    deletes: &[String],
+) -> Vec<crate::layer::EntryManifest> {
+    let mut skipped: std::collections::BTreeSet<&str> =
+        deletes.iter().map(|s| s.as_str()).collect();
+    for u in upserts {
+        skipped.insert(u.path.as_str());
+    }
+    let mut entries: Vec<crate::layer::EntryManifest> = upserts.to_vec();
+    if let Some(m) = base {
+        entries.extend(m.entries.iter().filter(|e| !skipped.contains(e.path.as_str())).cloned());
+    }
+    entries
 }
 
 pub(crate) fn now_ms() -> u64 {

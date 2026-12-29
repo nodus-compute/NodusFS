@@ -654,6 +654,18 @@ fn run_nodusfs_phases(report: &mut Value, work: &Path, tree: &Path, big: &Path, 
     fn group_commit_label() -> bool {
         std::env::var("NODUSFS_GROUP_COMMIT").as_deref() != Ok("0")
     }
+    fn head_registry_label() -> bool {
+        std::env::var("NODUSFS_HEAD_REGISTRY").as_deref() != Ok("0")
+    }
+    fn publish_rebase_label() -> bool {
+        std::env::var("NODUSFS_PUBLISH_REBASE").as_deref() != Ok("0")
+    }
+    fn sync_linger_label() -> u64 {
+        std::env::var("NODUSFS_SYNC_LINGER_US")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
+    }
 
     // Setup: seal the fixture tree once (the "one clone" cost), untimed.
     let main = nodus_store(work, "main-store", true, 256 * 1024 * 1024, true);
@@ -1002,6 +1014,9 @@ fn run_nodusfs_phases(report: &mut Value, work: &Path, tree: &Path, big: &Path, 
                 "s1_uds_pingpong_p50_us": percentile(uds_times.clone(), 0.5) / 1000,
                 "s1_uds_pingpong_p95_us": percentile(uds_times, 0.95) / 1000,
                 "group_commit": group_commit_label(),
+                "head_registry": head_registry_label(),
+                "publish_rebase": publish_rebase_label(),
+                "sync_linger_us": sync_linger_label(),
                 "s2_tokens_per_message_fs_bus": 0,
                 "s2_tokens_per_message_words_in_prompt_est": payload_tokens_est,
                 "s2_labels": "tokens row: 0 is arithmetic (the payload never enters a prompt); the words-in-prompt row is estimated at 4 chars/token; the LLM-path latency baseline is the published ~2.5 s/turn orchestration median, not measured here",
@@ -1013,22 +1028,40 @@ fn run_nodusfs_phases(report: &mut Value, work: &Path, tree: &Path, big: &Path, 
         {
             let mut scaling = serde_json::Map::new();
             let mut last_stats = main.stats();
+            let mut last_syncs = last_stats.group_syncs;
+            let mut last_sync_us = last_stats.group_sync_total_us;
+            let mut last_holds = last_stats.publish_lock_holds;
+            let mut last_hold_us = last_stats.publish_lock_hold_us;
             for n in [2usize, 4, 8, 16] {
                 let barrier = Arc::new(std::sync::Barrier::new(n));
+                // Per-writer publish interval: the headline metric. Each
+                // writer times its own write + commit_to_swarm op; the row
+                // reports the median across writers of each writer's median
+                // (and p95), so per-writer latency survives the aggregate.
+                let intervals: Arc<std::sync::Mutex<Vec<Vec<u64>>>> =
+                    Arc::new(std::sync::Mutex::new(Vec::new()));
+                let views: Arc<std::sync::Mutex<Vec<nodusfs::ViewStats>>> =
+                    Arc::new(std::sync::Mutex::new(Vec::new()));
                 let mut handles = Vec::new();
                 let t0 = Instant::now();
                 for w in 0..n {
                     let main = main.clone();
                     let barrier = barrier.clone();
+                    let intervals = intervals.clone();
+                    let views = views.clone();
                     handles.push(std::thread::spawn(move || {
                         let mut writer = main.swarm_open("bench-crew").unwrap();
                         barrier.wait();
+                        let mut mine = Vec::new();
                         for i in 0..25 {
                             let data = msg(i, w as u64);
-                            let _ = &data;
+                            let started = Instant::now();
                             writer.write(&format!("w{w}/msg-{i:03}.bin"), &data).unwrap();
                             writer.commit_to_swarm().unwrap();
+                            mine.push(started.elapsed().as_nanos() as u64);
                         }
+                        intervals.lock().unwrap().push(mine);
+                        views.lock().unwrap().push(writer.stats());
                     }));
                 }
                 for h in handles {
@@ -1036,22 +1069,59 @@ fn run_nodusfs_phases(report: &mut Value, work: &Path, tree: &Path, big: &Path, 
                 }
                 let wall = t0.elapsed().as_secs_f64();
                 let stats = main.stats();
+                let stats_now = stats.clone();
                 let logical_now = stats.logical_bytes - last_stats.logical_bytes;
                 let stored_now = stats.disk_bytes - last_stats.disk_bytes;
                 last_stats = stats;
+                let all = intervals.lock().unwrap().clone();
+                let per_writer_p50: Vec<u64> =
+                    all.iter().map(|v| percentile(v.clone(), 0.5)).collect();
+                let per_writer_p95: Vec<u64> =
+                    all.iter().map(|v| percentile(v.clone(), 0.95)).collect();
+                // Per-lane deltas (the store counters are cumulative) plus
+                // the per-writer phase medians: the batch size and the sync
+                // share of the wall decompose the aggregate ceiling; the
+                // phases decompose the per-writer interval.
+                let vs = views.lock().unwrap().clone();
+                let phase_ms = |pick: &dyn Fn(&nodusfs::ViewStats) -> u64| -> f64 {
+                    let vals: Vec<u64> = vs.iter().map(pick).collect();
+                    percentile(vals, 0.5) as f64 / 1000.0
+                };
+                let syncs_delta = stats_now.group_syncs.saturating_sub(last_syncs);
+                let sync_ms_delta = (stats_now.group_sync_total_us.saturating_sub(last_sync_us)) as f64 / 1000.0;
+                let holds_delta = stats_now.publish_lock_holds.saturating_sub(last_holds);
+                let hold_ms_delta = (stats_now.publish_lock_hold_us.saturating_sub(last_hold_us)) as f64 / 1000.0;
                 scaling.insert(format!("{n}"), json!({
                     "writers": n,
                     "messages_total": n * 25,
                     "wall_s": wall,
                     "msgs_per_s": (n * 25) as f64 / wall,
+                    "per_writer_publish_p50_ms": percentile(per_writer_p50, 0.5) as f64 / 1e6,
+                    "per_writer_publish_p95_ms": percentile(per_writer_p95, 0.5) as f64 / 1e6,
+                    "phase_sync_wait_ms": phase_ms(&|v| v.swarm_sync_wait_us),
+                    "phase_publish_ms": phase_ms(&|v| v.swarm_publish_us),
+                    "phase_adopt_ms": phase_ms(&|v| v.swarm_adopt_us),
+                    "cas_attempts_per_publish": vs.iter().map(|v| v.swarm_cas_attempts).sum::<u64>() as f64 / (n * 25) as f64,
+                    "group_syncs": syncs_delta,
+                    "group_sync_total_ms": sync_ms_delta,
+                    "batch_per_sync": (n * 25) as f64 / syncs_delta.max(1) as f64,
+                    "publish_holds": holds_delta,
+                    "publish_hold_ms": hold_ms_delta,
                     "round_logical_bytes": logical_now,
                     "round_stored_bytes": stored_now,
                 }));
+                last_syncs = stats_now.group_syncs;
+                last_sync_us = stats_now.group_sync_total_us;
+                last_holds = stats_now.publish_lock_holds;
+                last_hold_us = stats_now.publish_lock_hold_us;
             }
             b["swarm_scaling"] = json!({
                 "sweep": scaling,
                 "group_commit": group_commit_label(),
-                "note": "each writer holds its own session; publishes rebase onto the moving head; message bodies share an 8 KiB prefix so cross-agent artifact overlap is priced in the dedup column",
+                "head_registry": head_registry_label(),
+                "publish_rebase": publish_rebase_label(),
+                "sync_linger_us": sync_linger_label(),
+                "note": "each writer holds its own session; the publish path merges against the current head inside the namespace publish lock (publish-scoped rebase) or, behind the NODUSFS attribution toggles, the optimistic CAS loop; per-writer publish interval is the median across writers of each writer's own median op time; message bodies share an 8 KiB prefix so cross-agent artifact overlap is priced in the dedup columns",
                 "label": "measured",
             });
         }

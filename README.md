@@ -5,10 +5,11 @@ session views over them, RAM-first tiering, content-addressed dedup, a
 provenance journal, and an FS-shaped communication bus.
 
 Status: prototype (v0 store + v1 write path + the Dec 28 write-path pass:
-tail-only appends and group commit), interface frozen, 36 tests green, a
-measured head-to-head suite against APFS, a user-level RAM disk, and git's
-worktree/clone flows, plus measured swarm-bus rows. Clean-room original code,
-Apache-2.0.
+tail-only appends and group commit + the Dec 29 publish-path pass: the
+cohort-gated group commit and publish-scoped rebase), interface frozen, 38
+tests green, a measured head-to-head suite against APFS, a user-level RAM
+disk, and git's worktree/clone flows, plus measured swarm-bus rows.
+Clean-room original code, Apache-2.0.
 
 ## The problem it works on
 
@@ -82,7 +83,7 @@ recorded run at the write-path-pass head, same labels).
 | appends, growing file (one ledger file, N appends of 512 B) | **55,947-82,147 ops/s** (tail-only) vs the rechunk path 945-1,119 ops/s = **50-81× same-binary A/B, median 69×** · 1.06-1.28× APFS same-run (median 1.10×) | APFS same-run 40,852-72,997 ops/s (open+write per append) | the transcript/ledger shape: an O(file) rechunk per append collapses to O(append); the rechunk path also bloated RSS ~250 MB on this lane | measured |
 | dedup (8 concurrent sessions, 90% shared) | **4.45×** by bytes (3.28 MB logical → 736 KB stored) | 8 independent APFS trees = 6.88 MB | stores ~11% of the copies | measured |
 | swarm bus roundtrip (publish → wake → read, 16 KiB) | recorded: **13.9 ms** p50 / 16.6 ms p95 · fresh rerun (ambient 5.1): **10.9 ms** p50 / 12.3 ms p95 · write-path pass: **5.9-6.8 ms p50 / 7.7-8.7 ms p95 = 0.45-0.62× same-window (median 0.51×)** | raw UDS socket echo 19-49 µs p50 | the gap is the product: durable (one batched fdatasync before publish now; the duplicate post-publish sync is gone), content-addressed, rebased, journaled | measured |
-| swarm publish scaling | recorded: **91 → 126 msgs/s aggregate** at N=2 → 16 · fresh rerun: 113-147 (fsync-bound) · write-path pass: **169-186 → 227-238 msgs/s at N=16 = 1.23-1.37× same-window (median 1.32×)**; N=2 parity (0.85-1.22×, median 1.01), N=4 median 1.10×, N=8 median 1.19× | n/a (ours-only curve) | no longer fsync-bound: the batched sync prices at one sync per batch of concurrent publishers; the remaining cost at N=16 is the head-contention CAS retry storm (rebase rebuild + backoff), the next lever | measured |
+| swarm publish scaling | recorded: **91 → 126 msgs/s aggregate** at N=2 → 16 · fresh rerun: 113-147 (fsync-bound) · write-path pass: **169-186 → 227-238 msgs/s at N=16 = 1.23-1.37× same-window (median 1.32×)** · publish-path pass: **208.6 → 687.9 msgs/s at N=16 = 3.30× same-window** (N=8 3.05×, N=4 2.12×, N=2 parity 1.04×), per-writer publish p50 28.6 → 18.7 ms | n/a (ours-only curve) | the flat 227-238 curve was the segment fdatasync serializing with a batch of 1 per sync (measured: 84% of wall was sync wait); the cohort gate lets one sync carry the whole publishing cohort and gives its head moves a quiet I/O window | measured |
 | tokens per 16 KiB bus message | **0** (payload never enters a prompt) | words-in-prompt ~4,096 tokens (estimated at 4 chars/token) | the bus moves payload without prompt tokens | arithmetic / estimated |
 | RAM tier | caps exactly at budget (unit-proven); hot-set hit rate 100% steady-state after one warm pass, 0% under cyclic sweeps (honest LRU worst case) | n/a (ours-only curve) | n/a | measured |
 | teardown | 10 ms/session (journal fsync) | n/a | n/a | measured |
@@ -148,10 +149,78 @@ runs the per-publish sync shape. Durability ordering is unchanged: the
 segment still fdatasyncs before the manifest publishes and the journal
 records the commit. Nothing new was declined this pass; the
 metadata-fdatasync gap stays declined as measured above. The measured next
-lever on the publish path is the **head-contention CAS retry storm**: at
-N=16 the per-writer publish interval is still ~69 ms against a ~6 ms solo
-publish, and the delta is rebase rebuilds plus backoff under head moves,
-not fsync (arithmetic from the measured rows above).
+lever on the publish path was the **head-contention CAS retry storm** (at
+N=16 the per-writer publish interval was still ~69 ms against a ~6 ms solo
+publish, arithmetic from the measured rows above); it landed in the
+publish-path pass below.
+
+### Publish-path pass (Dec 28-29, same-window alternating A/B)
+
+The lever the write-path pass named: the head-contention CAS retry storm.
+Two measured iterations, honestly recorded:
+
+- **Iteration 1, evaluated and declined with the measured reason**:
+  publish-scoped rebase alone (the overlay merge against the current head
+  inside the publish critical section, replacing the optimistic CAS loop)
+  measured WORSE at high N: N=16 aggregate 0.82× and per-writer publish
+  p50 2.87× the baseline across 12 same-window pairs. The decomposition
+  (per-lane sync counters and per-writer phase timers, both now harness
+  rows) showed why: every publish's manifest write and head rename sat in
+  the publish critical section while a segment fdatasync ran, and on this
+  device an APFS write+rename stalls ~20 ms p50 behind concurrent
+  segment-sync churn (probe measured: 0.115 ms quiet, 20.1 ms under 4-way
+  sync churn). The old optimistic shape dodged the stall by accident: its
+  backoff slept most writers away, which serialized everything into a
+  batch-of-one pipeline.
+- **The instrumented facts the fix is built on**: the aggregate ceiling was
+  the segment fdatasync serializing (batch 1.0 per sync, sync wait 84% of
+  the N=16 wall, ~4.2 ms per sync); the CAS retry storm (7.0 attempts per
+  publish, each an O(n) manifest rebuild) throttled covered writers from
+  re-ticketing, which held the batch at 1; and the reference transfer in
+  the publish adoption took the shared refs mutex twice per chunk
+  (~1.8 ms per publish under contention).
+- **Iteration 2, the fix**: a **cohort gate** in the group committer plus
+  publish-scoped rebase. A sync leader parks while covered publishers are
+  still moving the head, so one batched fdatasync carries the whole
+  publishing cohort AND the cohort's publishes run in a quiet window with
+  no sync in flight (no metadata stalls). The publish path merges the
+  overlay against the CURRENT head inside the namespace publish lock: one
+  merge, one build, one head move, no retries. The adoption's reference
+  transfer takes the refs mutex once per manifest instead of twice per
+  chunk. The head is served from a per-namespace in-memory registry
+  seeded from the head file (the file stays the durable artifact), and
+  each namespace owns its publish lock. The rebase still adds no new
+  frames, so the durability point stays the single pre-publish group sync
+  and the ordering contract (segment sync before manifest publish) is
+  unchanged; the CAS-with-expect path (claims, seeds) keeps bounded
+  exponential backoff with jitter.
+
+Eight alternating baseline/optimized pairs on this device (ambient load
+0.97-2.31 recorded per run, one campaign at a time; the ratio is
+same-window, so both sides see the same ambient). Baseline: the pre-pass
+shape (NODUSFS_PUBLISH_REBASE=0 NODUSFS_HEAD_REGISTRY=0); optimized: the
+shipped defaults.
+
+| path | change | same-window A/B (optimized / baseline) | label |
+|---|---|---|---|
+| swarm bus roundtrip | untouched durability shape; the solo path pays nothing new (a solo writer leads its own batch and skips the gate) | p50 6.46 → 6.20 ms = **0.96×** (5.82-6.62 vs 6.01-6.46), p95 8.17 → 8.01 ms = 0.98× | measured (same-window A/B) |
+| per-writer publish latency, N=16 | the cohort gate + publish-scoped rebase: the per-writer median of the write+publish op | **28.6 → 18.7 ms = 0.65×** (24.8-32.0 vs 17.3-19.9); p95 **186.0 → 30.7 ms = 0.17×** | measured (same-window A/B) |
+| per-writer publish latency, N=8 / N=4 | the same change | N=8 **21.1 → 10.5 ms = 0.50×**; N=4 **12.3 → 9.0 ms = 0.73×** | measured |
+| per-writer publish latency, N=2 | the same change | 12.2 → 11.4 ms = **0.94×, parity within noise**: with two writers the sync chain prices at one sync per publish either way (the gate found no batch to form at 2, batch/sync 0.96 measured); stated plainly, the pass changes nothing at N=2 | measured |
+| publish aggregate | the same change, throughput at the same Ns | N=16 **208.6 → 687.9 msgs/s = 3.30×** (202.9-217.4 vs 655.7-726.2), past the flat 227-238 curve; N=8 **3.05×**; N=4 **2.12×**; N=2 **1.04× parity**; the batch went from 1.0 to 12.5 publishers per fdatasync | measured |
+| writes / context reads / teardown / dedup | untouched by the pass (the write path, the pack, and the LRU are unchanged) | same-window pairs confirm no regression (the full-scale recorded run's rows carry them) | measured |
+
+Attribution toggles (the bench records every path in every JSON row):
+`NODUSFS_PUBLISH_REBASE=0` runs the optimistic build-then-CAS loop (the
+pre-pass shape, no gate), `NODUSFS_HEAD_REGISTRY=0` runs the shared global
+publish lock plus a head-file read per look, and `NODUSFS_SYNC_LINGER_US`
+sets the cohort-linger window (evaluated with the gate and **declined with
+the measured reason**: parity to slightly negative across the same-window
+pairs, because once the gate un-throttles ticket arrivals the batches form
+on their own; default 0, the knob stays for attribution). The declined
+metadata-fdatasync decision is untouched. Diagnostic counters (group-sync
+count and time per lane, publish-lock held time, per-writer sync/publish/
+adopt phases) land in the results JSON beside every row.
 
 ### Where a general FS still wins (stated plainly)
 
@@ -179,13 +248,17 @@ not fsync (arithmetic from the measured rows above).
 ```sh
 git clone https://github.com/pvarshh/nodus-fs
 cd nodus-fs
-make verify   # the gate: clippy + tests (36 green at the write-path-pass head)
+make verify   # the gate: clippy + tests (38 green at the publish-path-pass head)
 make bench    # the quick head-to-head: boot, checkout-equivalent, context
               # reads, writes, appends (per-file and growing-file), dedup,
               # RAM-budget sweep, teardown, journal overhead, swarm bus
-              # roundtrip + publish scaling. Writes bench/results/nodusfs.json
-              # with honesty labels, the device's ambient-load snapshot, and
-              # the append-path / group-commit attribution labels
+              # roundtrip + publish scaling (with per-writer publish
+              # latency). Writes bench/results/nodusfs.json with honesty
+              # labels, the device's ambient-load snapshot, and the
+              # attribution labels for the append-path (NODUSFS_APPEND_TAIL),
+              # group-commit (NODUSFS_GROUP_COMMIT), head-registry
+              # (NODUSFS_HEAD_REGISTRY) and publish-rebase
+              # (NODUSFS_PUBLISH_REBASE) paths
 ```
 
 As a library:
@@ -234,8 +307,12 @@ monorepo's docs.
   (§11); the `SwarmView` implementation is in flight on the monorepo's
   wave-B lane and lands here.
 - **De-contenting the publish path**: group commit removed the fsync bind;
-  the measured remainder at N=16 is the head-contention CAS retry storm
-  (rebase rebuild + backoff), the next publish lever.
+  the publish-path pass then removed the head-contention CAS retry storm
+  itself (publish-scoped rebase: the merge against the current head runs
+  inside the publish critical section, so a publisher never races a head
+  move and never retries; per-namespace head registry + publish-lock
+  sharding). The same-window A/B rows land in the publish-path pass
+  section.
 - **Linux-lane comparisons**: overlayfs, ZFS/btrfs snapshot/clone rows, and
   JuiceFS on the Factory Mac mini (the same harness runs there unmodified
   via `--posix-dir` baselines); the rows stay honest gaps until measured.

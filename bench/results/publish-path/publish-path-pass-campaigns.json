@@ -1,0 +1,5136 @@
+{
+ "meta": {
+  "device": "MacBook Pro (arm64, 10 cores, 16 GB)",
+  "harness": "nodusfs-bench --quick (except where noted)",
+  "protocol": "alternating same-window A/B pairs, one campaign at a time, ambient load recorded per run",
+  "label": "measured",
+  "runs": 103,
+  "note": "digest of the publish-path campaigns: every raw run JSON was generated and aggregated locally; the per-run rows below are the attribution receipts"
+ },
+ "runs": [
+  {
+   "run": "ab-b0-01",
+   "ambient_load_1min": 1.87,
+   "labels": {
+    "group_commit": true,
+    "head_registry": false,
+    "publish_rebase": false
+   },
+   "s1_bus_roundtrip_p50_us": 5922,
+   "s1_bus_roundtrip_p95_us": 7934,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 152.88638019326368,
+     "per_writer_publish_p50_ms": 12.022875,
+     "per_writer_publish_p95_ms": 14.519875,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 166.11315217294307,
+     "per_writer_publish_p50_ms": 15.201834,
+     "per_writer_publish_p95_ms": 26.849292,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 185.36973964124928,
+     "per_writer_publish_p50_ms": 21.089167,
+     "per_writer_publish_p95_ms": 115.256459,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 210.20754257865053,
+     "per_writer_publish_p50_ms": 28.132709,
+     "per_writer_publish_p95_ms": 229.975625,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "ab-b0-02",
+   "ambient_load_1min": 2.45,
+   "labels": {
+    "group_commit": true,
+    "head_registry": false,
+    "publish_rebase": false
+   },
+   "s1_bus_roundtrip_p50_us": 5836,
+   "s1_bus_roundtrip_p95_us": 7323,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 190.1790583379016,
+     "per_writer_publish_p50_ms": 9.763958,
+     "per_writer_publish_p95_ms": 12.94275,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 202.76849971080142,
+     "per_writer_publish_p50_ms": 16.870541,
+     "per_writer_publish_p95_ms": 24.032916,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 206.2000754176776,
+     "per_writer_publish_p50_ms": 22.133708,
+     "per_writer_publish_p95_ms": 102.028125,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 213.3412696285635,
+     "per_writer_publish_p50_ms": 28.778,
+     "per_writer_publish_p95_ms": 186.024292,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "ab-b0-03",
+   "ambient_load_1min": 2.72,
+   "labels": {
+    "group_commit": true,
+    "head_registry": false,
+    "publish_rebase": false
+   },
+   "s1_bus_roundtrip_p50_us": 5411,
+   "s1_bus_roundtrip_p95_us": 6167,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 176.62440752269774,
+     "per_writer_publish_p50_ms": 10.034,
+     "per_writer_publish_p95_ms": 13.781833,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 188.6811733910096,
+     "per_writer_publish_p50_ms": 13.971417,
+     "per_writer_publish_p95_ms": 21.950125,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 197.64796451626094,
+     "per_writer_publish_p50_ms": 22.705875,
+     "per_writer_publish_p95_ms": 116.060167,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 211.2946824521628,
+     "per_writer_publish_p50_ms": 30.263875,
+     "per_writer_publish_p95_ms": 196.203084,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "ab-b0-04",
+   "ambient_load_1min": 2.43,
+   "labels": {
+    "group_commit": true,
+    "head_registry": false,
+    "publish_rebase": false
+   },
+   "s1_bus_roundtrip_p50_us": 5936,
+   "s1_bus_roundtrip_p95_us": 8007,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 175.38390440524904,
+     "per_writer_publish_p50_ms": 10.386166,
+     "per_writer_publish_p95_ms": 12.266625,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 198.84570070739358,
+     "per_writer_publish_p50_ms": 16.914459,
+     "per_writer_publish_p95_ms": 24.445209,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 203.2761593759448,
+     "per_writer_publish_p50_ms": 21.870167,
+     "per_writer_publish_p95_ms": 74.930833,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 206.30424512245187,
+     "per_writer_publish_p50_ms": 31.535333,
+     "per_writer_publish_p95_ms": 185.9685,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "ab-b0-05",
+   "ambient_load_1min": 2.49,
+   "labels": {
+    "group_commit": true,
+    "head_registry": false,
+    "publish_rebase": false
+   },
+   "s1_bus_roundtrip_p50_us": 4968,
+   "s1_bus_roundtrip_p95_us": 5233,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 206.6196463439453,
+     "per_writer_publish_p50_ms": 8.197125,
+     "per_writer_publish_p95_ms": 12.666,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 233.0386234462578,
+     "per_writer_publish_p50_ms": 15.773167,
+     "per_writer_publish_p95_ms": 20.02775,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 232.55824094109343,
+     "per_writer_publish_p50_ms": 19.998625,
+     "per_writer_publish_p95_ms": 102.520292,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 226.5059424969375,
+     "per_writer_publish_p50_ms": 28.994916,
+     "per_writer_publish_p95_ms": 188.508292,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "ab-b0-06",
+   "ambient_load_1min": 2.57,
+   "labels": {
+    "group_commit": true,
+    "head_registry": false,
+    "publish_rebase": false
+   },
+   "s1_bus_roundtrip_p50_us": 5461,
+   "s1_bus_roundtrip_p95_us": 6400,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 174.58801592941057,
+     "per_writer_publish_p50_ms": 10.364917,
+     "per_writer_publish_p95_ms": 12.023375,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 183.57168087628045,
+     "per_writer_publish_p50_ms": 18.665666,
+     "per_writer_publish_p95_ms": 28.297,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 204.28354504982028,
+     "per_writer_publish_p50_ms": 20.808125,
+     "per_writer_publish_p95_ms": 123.833209,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 215.65948926294809,
+     "per_writer_publish_p50_ms": 32.712458,
+     "per_writer_publish_p95_ms": 172.621375,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "ab-b0-07",
+   "ambient_load_1min": 2.61,
+   "labels": {
+    "group_commit": true,
+    "head_registry": false,
+    "publish_rebase": false
+   },
+   "s1_bus_roundtrip_p50_us": 5839,
+   "s1_bus_roundtrip_p95_us": 6269,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 185.8910831649975,
+     "per_writer_publish_p50_ms": 9.784459,
+     "per_writer_publish_p95_ms": 13.20625,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 192.63790887697155,
+     "per_writer_publish_p50_ms": 12.726042,
+     "per_writer_publish_p95_ms": 27.60675,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 211.64970228162346,
+     "per_writer_publish_p50_ms": 19.050542,
+     "per_writer_publish_p95_ms": 115.957208,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 218.34759859605222,
+     "per_writer_publish_p50_ms": 28.889084,
+     "per_writer_publish_p95_ms": 192.222209,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "ab-b0-08",
+   "ambient_load_1min": 2.91,
+   "labels": {
+    "group_commit": true,
+    "head_registry": false,
+    "publish_rebase": false
+   },
+   "s1_bus_roundtrip_p50_us": 5674,
+   "s1_bus_roundtrip_p95_us": 8085,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 197.661011625974,
+     "per_writer_publish_p50_ms": 8.9905,
+     "per_writer_publish_p95_ms": 12.360916,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 202.38596210813444,
+     "per_writer_publish_p50_ms": 14.924583,
+     "per_writer_publish_p95_ms": 22.321875,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 204.72274909896402,
+     "per_writer_publish_p50_ms": 21.039917,
+     "per_writer_publish_p95_ms": 98.809125,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 217.97663772389944,
+     "per_writer_publish_p50_ms": 27.933125,
+     "per_writer_publish_p95_ms": 184.214792,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "ab-b0-09",
+   "ambient_load_1min": 2.62,
+   "labels": {
+    "group_commit": true,
+    "head_registry": false,
+    "publish_rebase": false
+   },
+   "s1_bus_roundtrip_p50_us": 6021,
+   "s1_bus_roundtrip_p95_us": 7838,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 149.6891516158366,
+     "per_writer_publish_p50_ms": 12.271709,
+     "per_writer_publish_p95_ms": 13.79225,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 174.21225924455914,
+     "per_writer_publish_p50_ms": 14.237166,
+     "per_writer_publish_p95_ms": 28.496916,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 202.25909923159776,
+     "per_writer_publish_p50_ms": 21.089458,
+     "per_writer_publish_p95_ms": 101.141375,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 215.86504171558204,
+     "per_writer_publish_p50_ms": 31.888084,
+     "per_writer_publish_p95_ms": 219.875625,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "ab-b0-10",
+   "ambient_load_1min": 2.35,
+   "labels": {
+    "group_commit": true,
+    "head_registry": false,
+    "publish_rebase": false
+   },
+   "s1_bus_roundtrip_p50_us": 6185,
+   "s1_bus_roundtrip_p95_us": 8305,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 155.26258623423774,
+     "per_writer_publish_p50_ms": 11.740583,
+     "per_writer_publish_p95_ms": 13.719375,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 177.90387857710172,
+     "per_writer_publish_p50_ms": 13.110417,
+     "per_writer_publish_p95_ms": 24.566042,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 197.71341958828407,
+     "per_writer_publish_p50_ms": 21.564541,
+     "per_writer_publish_p95_ms": 112.179625,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 226.3366238164907,
+     "per_writer_publish_p50_ms": 32.934583,
+     "per_writer_publish_p95_ms": 194.98675,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "ab-b0-11",
+   "ambient_load_1min": 3.01,
+   "labels": {
+    "group_commit": true,
+    "head_registry": false,
+    "publish_rebase": false
+   },
+   "s1_bus_roundtrip_p50_us": 6079,
+   "s1_bus_roundtrip_p95_us": 8235,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 147.46525642613992,
+     "per_writer_publish_p50_ms": 12.060959,
+     "per_writer_publish_p95_ms": 13.670834,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 170.68523722047627,
+     "per_writer_publish_p50_ms": 9.905833,
+     "per_writer_publish_p95_ms": 28.322708,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 199.14608647445834,
+     "per_writer_publish_p50_ms": 18.5155,
+     "per_writer_publish_p95_ms": 106.956708,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 218.84846546421412,
+     "per_writer_publish_p50_ms": 30.088875,
+     "per_writer_publish_p95_ms": 200.030959,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "ab-b0-12",
+   "ambient_load_1min": 3.03,
+   "labels": {
+    "group_commit": true,
+    "head_registry": false,
+    "publish_rebase": false
+   },
+   "s1_bus_roundtrip_p50_us": 7495,
+   "s1_bus_roundtrip_p95_us": 9105,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 134.00574414014187,
+     "per_writer_publish_p50_ms": 13.491791,
+     "per_writer_publish_p95_ms": 15.120875,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 159.70372837520887,
+     "per_writer_publish_p50_ms": 14.731625,
+     "per_writer_publish_p95_ms": 24.765042,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 184.66979112010083,
+     "per_writer_publish_p50_ms": 22.950625,
+     "per_writer_publish_p95_ms": 122.891416,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 214.16236532977896,
+     "per_writer_publish_p50_ms": 30.151334,
+     "per_writer_publish_p95_ms": 191.249,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "ab-t1-01",
+   "ambient_load_1min": 2.28,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true
+   },
+   "s1_bus_roundtrip_p50_us": 5599,
+   "s1_bus_roundtrip_p95_us": 6591,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 195.28233726992974,
+     "per_writer_publish_p50_ms": 9.319958,
+     "per_writer_publish_p95_ms": 13.256166,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 202.86238829889743,
+     "per_writer_publish_p50_ms": 17.068625,
+     "per_writer_publish_p95_ms": 24.147625,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 203.04354662254192,
+     "per_writer_publish_p50_ms": 37.579666,
+     "per_writer_publish_p95_ms": 41.885209,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 191.85351600346104,
+     "per_writer_publish_p50_ms": 78.761291,
+     "per_writer_publish_p95_ms": 97.4495,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "ab-t1-02",
+   "ambient_load_1min": 2.84,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true
+   },
+   "s1_bus_roundtrip_p50_us": 5381,
+   "s1_bus_roundtrip_p95_us": 6267,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 181.80110375304272,
+     "per_writer_publish_p50_ms": 9.800375,
+     "per_writer_publish_p95_ms": 14.034875,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 158.68185118901366,
+     "per_writer_publish_p50_ms": 23.702833,
+     "per_writer_publish_p95_ms": 26.809833,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 171.27208980921955,
+     "per_writer_publish_p50_ms": 44.153792,
+     "per_writer_publish_p95_ms": 51.257917,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 174.2176592681508,
+     "per_writer_publish_p50_ms": 87.0365,
+     "per_writer_publish_p95_ms": 100.927334,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "ab-t1-03",
+   "ambient_load_1min": 2.64,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true
+   },
+   "s1_bus_roundtrip_p50_us": 5855,
+   "s1_bus_roundtrip_p95_us": 7590,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 179.5097677996276,
+     "per_writer_publish_p50_ms": 9.943334,
+     "per_writer_publish_p95_ms": 13.320625,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 202.23298912004518,
+     "per_writer_publish_p50_ms": 18.144208,
+     "per_writer_publish_p95_ms": 23.245666,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 167.34439403078363,
+     "per_writer_publish_p50_ms": 45.934333,
+     "per_writer_publish_p95_ms": 52.330459,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 174.7660696736954,
+     "per_writer_publish_p50_ms": 87.023083,
+     "per_writer_publish_p95_ms": 94.073083,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "ab-t1-04",
+   "ambient_load_1min": 2.36,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true
+   },
+   "s1_bus_roundtrip_p50_us": 5882,
+   "s1_bus_roundtrip_p95_us": 7338,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 158.72344044561441,
+     "per_writer_publish_p50_ms": 11.415916,
+     "per_writer_publish_p95_ms": 13.573958,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 171.8702903512234,
+     "per_writer_publish_p50_ms": 21.39125,
+     "per_writer_publish_p95_ms": 26.690875,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 172.9996055608993,
+     "per_writer_publish_p50_ms": 44.357375,
+     "per_writer_publish_p95_ms": 51.257583,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 181.82117426412623,
+     "per_writer_publish_p50_ms": 85.236083,
+     "per_writer_publish_p95_ms": 92.339458,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "ab-t1-05",
+   "ambient_load_1min": 2.48,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true
+   },
+   "s1_bus_roundtrip_p50_us": 5809,
+   "s1_bus_roundtrip_p95_us": 7405,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 146.58613712913248,
+     "per_writer_publish_p50_ms": 12.091917,
+     "per_writer_publish_p95_ms": 14.814459,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 164.507291318487,
+     "per_writer_publish_p50_ms": 22.135291,
+     "per_writer_publish_p95_ms": 26.340834,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 186.7285195675794,
+     "per_writer_publish_p50_ms": 40.515958,
+     "per_writer_publish_p95_ms": 46.685584,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 183.57230211137363,
+     "per_writer_publish_p50_ms": 82.792875,
+     "per_writer_publish_p95_ms": 90.353666,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "ab-t1-06",
+   "ambient_load_1min": 2.52,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true
+   },
+   "s1_bus_roundtrip_p50_us": 5688,
+   "s1_bus_roundtrip_p95_us": 6876,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 160.67946022023415,
+     "per_writer_publish_p50_ms": 11.399833,
+     "per_writer_publish_p95_ms": 13.92775,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 163.66498269038226,
+     "per_writer_publish_p50_ms": 22.248125,
+     "per_writer_publish_p95_ms": 26.63875,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 188.47498249802464,
+     "per_writer_publish_p50_ms": 40.013833,
+     "per_writer_publish_p95_ms": 47.832625,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 177.16274094487648,
+     "per_writer_publish_p50_ms": 85.830375,
+     "per_writer_publish_p95_ms": 104.059167,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "ab-t1-07",
+   "ambient_load_1min": 2.48,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true
+   },
+   "s1_bus_roundtrip_p50_us": 5676,
+   "s1_bus_roundtrip_p95_us": 6749,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 177.2623511726571,
+     "per_writer_publish_p50_ms": 9.974208,
+     "per_writer_publish_p95_ms": 12.956583,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 164.5353963500896,
+     "per_writer_publish_p50_ms": 23.078208,
+     "per_writer_publish_p95_ms": 27.475541,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 191.3377722554848,
+     "per_writer_publish_p50_ms": 38.158458,
+     "per_writer_publish_p95_ms": 48.998,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 160.39171403317343,
+     "per_writer_publish_p50_ms": 95.46675,
+     "per_writer_publish_p95_ms": 104.760708,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "ab-t1-08",
+   "ambient_load_1min": 2.89,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true
+   },
+   "s1_bus_roundtrip_p50_us": 5972,
+   "s1_bus_roundtrip_p95_us": 8300,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 150.97851029558245,
+     "per_writer_publish_p50_ms": 11.989708,
+     "per_writer_publish_p95_ms": 14.383542,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 161.09672511091,
+     "per_writer_publish_p50_ms": 23.269666,
+     "per_writer_publish_p95_ms": 26.139625,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 183.3053366815495,
+     "per_writer_publish_p50_ms": 41.179791,
+     "per_writer_publish_p95_ms": 50.689458,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 160.9701969310315,
+     "per_writer_publish_p50_ms": 94.132875,
+     "per_writer_publish_p95_ms": 111.704625,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "ab-t1-09",
+   "ambient_load_1min": 2.65,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true
+   },
+   "s1_bus_roundtrip_p50_us": 5698,
+   "s1_bus_roundtrip_p95_us": 7848,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 177.77635556693326,
+     "per_writer_publish_p50_ms": 9.975833,
+     "per_writer_publish_p95_ms": 14.107083,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 173.0492643134995,
+     "per_writer_publish_p50_ms": 21.005916,
+     "per_writer_publish_p95_ms": 25.734959,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 202.19685181038426,
+     "per_writer_publish_p50_ms": 35.069167,
+     "per_writer_publish_p95_ms": 47.772333,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 187.64387374123945,
+     "per_writer_publish_p50_ms": 79.942792,
+     "per_writer_publish_p95_ms": 108.2855,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "ab-t1-10",
+   "ambient_load_1min": 2.81,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true
+   },
+   "s1_bus_roundtrip_p50_us": 5002,
+   "s1_bus_roundtrip_p95_us": 6452,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 170.07275164681192,
+     "per_writer_publish_p50_ms": 10.599625,
+     "per_writer_publish_p95_ms": 12.332084,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 168.936920688797,
+     "per_writer_publish_p50_ms": 22.419958,
+     "per_writer_publish_p95_ms": 25.985375,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 166.66663777778277,
+     "per_writer_publish_p50_ms": 45.00875,
+     "per_writer_publish_p95_ms": 54.423084,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 165.76512306899616,
+     "per_writer_publish_p50_ms": 94.870375,
+     "per_writer_publish_p95_ms": 110.911709,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "ab-t1-11",
+   "ambient_load_1min": 3.22,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true
+   },
+   "s1_bus_roundtrip_p50_us": 6404,
+   "s1_bus_roundtrip_p95_us": 8012,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 148.34486090589496,
+     "per_writer_publish_p50_ms": 12.02525,
+     "per_writer_publish_p95_ms": 14.660375,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 152.42738716336692,
+     "per_writer_publish_p50_ms": 24.541458,
+     "per_writer_publish_p95_ms": 28.885875,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 147.71184205165642,
+     "per_writer_publish_p50_ms": 51.167709,
+     "per_writer_publish_p95_ms": 60.546125,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 162.0037979546678,
+     "per_writer_publish_p50_ms": 98.453292,
+     "per_writer_publish_p95_ms": 112.143208,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "ab-t1-12",
+   "ambient_load_1min": 2.95,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true
+   },
+   "s1_bus_roundtrip_p50_us": 5959,
+   "s1_bus_roundtrip_p95_us": 7748,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 160.78075132845095,
+     "per_writer_publish_p50_ms": 10.887041,
+     "per_writer_publish_p95_ms": 14.245667,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 169.79200691393052,
+     "per_writer_publish_p50_ms": 21.429583,
+     "per_writer_publish_p95_ms": 27.136875,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 160.8729448606976,
+     "per_writer_publish_p50_ms": 46.871417,
+     "per_writer_publish_p95_ms": 55.213667,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 198.1312058606767,
+     "per_writer_publish_p50_ms": 75.080416,
+     "per_writer_publish_p95_ms": 106.660917,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "ab2-b0-01",
+   "ambient_load_1min": 2.5,
+   "labels": {
+    "group_commit": true,
+    "head_registry": false,
+    "publish_rebase": false,
+    "sync_linger_us": 0
+   },
+   "s1_bus_roundtrip_p50_us": 5874,
+   "s1_bus_roundtrip_p95_us": 6581,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 188.73901287450335,
+     "per_writer_publish_p50_ms": 9.054333,
+     "per_writer_publish_p95_ms": 12.683209,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 207.46543625831936,
+     "per_writer_publish_p50_ms": 16.769042,
+     "per_writer_publish_p95_ms": 22.01325,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 192.88956798618938,
+     "per_writer_publish_p50_ms": 21.049334,
+     "per_writer_publish_p95_ms": 115.342667,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 213.20600193316443,
+     "per_writer_publish_p50_ms": 29.569042,
+     "per_writer_publish_p95_ms": 213.496291,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "ab2-b0-02",
+   "ambient_load_1min": 2.75,
+   "labels": {
+    "group_commit": true,
+    "head_registry": false,
+    "publish_rebase": false,
+    "sync_linger_us": 0
+   },
+   "s1_bus_roundtrip_p50_us": 6608,
+   "s1_bus_roundtrip_p95_us": 8501,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 140.8961371359912,
+     "per_writer_publish_p50_ms": 12.765666,
+     "per_writer_publish_p95_ms": 15.507875,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 176.6597829651183,
+     "per_writer_publish_p50_ms": 19.092709,
+     "per_writer_publish_p95_ms": 25.537334,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 201.03321846868175,
+     "per_writer_publish_p50_ms": 20.894834,
+     "per_writer_publish_p95_ms": 88.884,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 224.96342758309612,
+     "per_writer_publish_p50_ms": 29.820375,
+     "per_writer_publish_p95_ms": 169.381292,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "ab2-b0-03",
+   "ambient_load_1min": 2.95,
+   "labels": {
+    "group_commit": true,
+    "head_registry": false,
+    "publish_rebase": false,
+    "sync_linger_us": 0
+   },
+   "s1_bus_roundtrip_p50_us": 5013,
+   "s1_bus_roundtrip_p95_us": 5861,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 155.95257310080362,
+     "per_writer_publish_p50_ms": 12.235125,
+     "per_writer_publish_p95_ms": 13.083625,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 162.60048014555943,
+     "per_writer_publish_p50_ms": 14.367542,
+     "per_writer_publish_p95_ms": 25.762375,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 200.79198220909146,
+     "per_writer_publish_p50_ms": 24.7115,
+     "per_writer_publish_p95_ms": 101.349334,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 218.10880134320647,
+     "per_writer_publish_p50_ms": 29.026167,
+     "per_writer_publish_p95_ms": 181.447875,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "ab2-b0-04",
+   "ambient_load_1min": 2.68,
+   "labels": {
+    "group_commit": true,
+    "head_registry": false,
+    "publish_rebase": false,
+    "sync_linger_us": 0
+   },
+   "s1_bus_roundtrip_p50_us": 4981,
+   "s1_bus_roundtrip_p95_us": 5876,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 199.27824687146403,
+     "per_writer_publish_p50_ms": 8.998375,
+     "per_writer_publish_p95_ms": 12.763958,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 222.05263963443278,
+     "per_writer_publish_p50_ms": 14.993583,
+     "per_writer_publish_p95_ms": 20.976833,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 201.83827580387586,
+     "per_writer_publish_p50_ms": 17.418583,
+     "per_writer_publish_p95_ms": 114.071291,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 209.74161544468797,
+     "per_writer_publish_p50_ms": 32.415167,
+     "per_writer_publish_p95_ms": 191.796875,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "ab2-b0-05",
+   "ambient_load_1min": 2.68,
+   "labels": {
+    "group_commit": true,
+    "head_registry": false,
+    "publish_rebase": false,
+    "sync_linger_us": 0
+   },
+   "s1_bus_roundtrip_p50_us": 6718,
+   "s1_bus_roundtrip_p95_us": 8384,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 144.04344350256036,
+     "per_writer_publish_p50_ms": 12.707083,
+     "per_writer_publish_p95_ms": 15.193208,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 159.75429788984542,
+     "per_writer_publish_p50_ms": 15.648125,
+     "per_writer_publish_p95_ms": 25.083208,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 189.38742310356906,
+     "per_writer_publish_p50_ms": 24.56875,
+     "per_writer_publish_p95_ms": 91.206208,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 215.27620104778964,
+     "per_writer_publish_p50_ms": 30.5805,
+     "per_writer_publish_p95_ms": 194.338209,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "ab2-b0-06",
+   "ambient_load_1min": 2.69,
+   "labels": {
+    "group_commit": true,
+    "head_registry": false,
+    "publish_rebase": false,
+    "sync_linger_us": 0
+   },
+   "s1_bus_roundtrip_p50_us": 7222,
+   "s1_bus_roundtrip_p95_us": 8893,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 149.60968717697585,
+     "per_writer_publish_p50_ms": 11.806959,
+     "per_writer_publish_p95_ms": 14.053,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 165.04230653225073,
+     "per_writer_publish_p50_ms": 15.803541,
+     "per_writer_publish_p95_ms": 29.867667,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 193.37687434753494,
+     "per_writer_publish_p50_ms": 21.478542,
+     "per_writer_publish_p95_ms": 85.748292,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 216.61658619358684,
+     "per_writer_publish_p50_ms": 26.247667,
+     "per_writer_publish_p95_ms": 202.998125,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "ab2-t4-01",
+   "ambient_load_1min": 2.33,
+   "labels": {
+    "group_commit": true,
+    "head_registry": false,
+    "publish_rebase": false,
+    "sync_linger_us": 300
+   },
+   "s1_bus_roundtrip_p50_us": 4930,
+   "s1_bus_roundtrip_p95_us": 5193,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 206.92245242156525,
+     "per_writer_publish_p50_ms": 8.784417,
+     "per_writer_publish_p95_ms": 12.732792,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 242.0497500923468,
+     "per_writer_publish_p50_ms": 15.8,
+     "per_writer_publish_p95_ms": 19.744709,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 239.79471174727317,
+     "per_writer_publish_p50_ms": 19.087667,
+     "per_writer_publish_p95_ms": 92.203917,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 216.08995438864542,
+     "per_writer_publish_p50_ms": 28.00675,
+     "per_writer_publish_p95_ms": 184.1625,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "ab2-t4-02",
+   "ambient_load_1min": 3.02,
+   "labels": {
+    "group_commit": true,
+    "head_registry": false,
+    "publish_rebase": false,
+    "sync_linger_us": 300
+   },
+   "s1_bus_roundtrip_p50_us": 5935,
+   "s1_bus_roundtrip_p95_us": 7387,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 158.72757625768787,
+     "per_writer_publish_p50_ms": 11.391083,
+     "per_writer_publish_p95_ms": 13.110459,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 169.46470547987425,
+     "per_writer_publish_p50_ms": 15.839292,
+     "per_writer_publish_p95_ms": 26.691625,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 198.98862360548077,
+     "per_writer_publish_p50_ms": 20.641958,
+     "per_writer_publish_p95_ms": 70.12425,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 221.98805565518043,
+     "per_writer_publish_p50_ms": 30.586833,
+     "per_writer_publish_p95_ms": 181.889209,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "ab2-t4-03",
+   "ambient_load_1min": 3.08,
+   "labels": {
+    "group_commit": true,
+    "head_registry": false,
+    "publish_rebase": false,
+    "sync_linger_us": 300
+   },
+   "s1_bus_roundtrip_p50_us": 7063,
+   "s1_bus_roundtrip_p95_us": 8592,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 144.44796188071442,
+     "per_writer_publish_p50_ms": 12.449625,
+     "per_writer_publish_p95_ms": 14.804541,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 182.52984077693827,
+     "per_writer_publish_p50_ms": 13.882,
+     "per_writer_publish_p95_ms": 26.922458,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 205.34283219431907,
+     "per_writer_publish_p50_ms": 20.590959,
+     "per_writer_publish_p95_ms": 80.793292,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 221.7376843604231,
+     "per_writer_publish_p50_ms": 30.391333,
+     "per_writer_publish_p95_ms": 195.109791,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "ab2-t5-01",
+   "ambient_load_1min": 2.8,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true,
+    "sync_linger_us": 300
+   },
+   "s1_bus_roundtrip_p50_us": 6147,
+   "s1_bus_roundtrip_p95_us": 8253,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 151.50941252225294,
+     "per_writer_publish_p50_ms": 11.770125,
+     "per_writer_publish_p95_ms": 14.640292,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 159.2123130026507,
+     "per_writer_publish_p50_ms": 23.59325,
+     "per_writer_publish_p95_ms": 26.324792,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 150.62928675793043,
+     "per_writer_publish_p50_ms": 50.746083,
+     "per_writer_publish_p95_ms": 54.171375,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 162.47015562863893,
+     "per_writer_publish_p50_ms": 90.429167,
+     "per_writer_publish_p95_ms": 115.726042,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "ab2-t5-02",
+   "ambient_load_1min": 2.57,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true,
+    "sync_linger_us": 300
+   },
+   "s1_bus_roundtrip_p50_us": 5910,
+   "s1_bus_roundtrip_p95_us": 7842,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 152.3941693966406,
+     "per_writer_publish_p50_ms": 11.90525,
+     "per_writer_publish_p95_ms": 14.54475,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 162.88268711139315,
+     "per_writer_publish_p50_ms": 23.167875,
+     "per_writer_publish_p95_ms": 27.35725,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 166.65036034553276,
+     "per_writer_publish_p50_ms": 46.389916,
+     "per_writer_publish_p95_ms": 54.439208,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 161.23451625891383,
+     "per_writer_publish_p50_ms": 92.083083,
+     "per_writer_publish_p95_ms": 120.57725,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "ab2-t5-03",
+   "ambient_load_1min": 2.48,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true,
+    "sync_linger_us": 300
+   },
+   "s1_bus_roundtrip_p50_us": 5270,
+   "s1_bus_roundtrip_p95_us": 6399,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 182.4696262519898,
+     "per_writer_publish_p50_ms": 9.971958,
+     "per_writer_publish_p95_ms": 13.183416,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 190.0878681170371,
+     "per_writer_publish_p50_ms": 19.516417,
+     "per_writer_publish_p95_ms": 24.570125,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 180.67274388709717,
+     "per_writer_publish_p50_ms": 42.640458,
+     "per_writer_publish_p95_ms": 50.051375,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 203.78501368830305,
+     "per_writer_publish_p50_ms": 75.235875,
+     "per_writer_publish_p95_ms": 85.03775,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "ab2-t5-04",
+   "ambient_load_1min": 2.68,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true,
+    "sync_linger_us": 300
+   },
+   "s1_bus_roundtrip_p50_us": 7016,
+   "s1_bus_roundtrip_p95_us": 8631,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 143.64938646140388,
+     "per_writer_publish_p50_ms": 12.506958,
+     "per_writer_publish_p95_ms": 14.528542,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 151.73421779208886,
+     "per_writer_publish_p50_ms": 24.080417,
+     "per_writer_publish_p95_ms": 28.24,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 149.15160701534583,
+     "per_writer_publish_p50_ms": 51.277834,
+     "per_writer_publish_p95_ms": 60.114667,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 158.97286045133788,
+     "per_writer_publish_p50_ms": 98.006458,
+     "per_writer_publish_p95_ms": 110.167417,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "ab2-t5-05",
+   "ambient_load_1min": 2.99,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true,
+    "sync_linger_us": 300
+   },
+   "s1_bus_roundtrip_p50_us": 7005,
+   "s1_bus_roundtrip_p95_us": 8597,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 135.85242972219996,
+     "per_writer_publish_p50_ms": 12.75375,
+     "per_writer_publish_p95_ms": 18.391292,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 150.8084557794439,
+     "per_writer_publish_p50_ms": 24.7665,
+     "per_writer_publish_p95_ms": 27.377041,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 150.60885508513636,
+     "per_writer_publish_p50_ms": 50.669708,
+     "per_writer_publish_p95_ms": 56.501375,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 153.67569942012878,
+     "per_writer_publish_p50_ms": 104.740417,
+     "per_writer_publish_p95_ms": 115.690125,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "ab2-t5-06",
+   "ambient_load_1min": 2.55,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true,
+    "sync_linger_us": 300
+   },
+   "s1_bus_roundtrip_p50_us": 5867,
+   "s1_bus_roundtrip_p95_us": 8575,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 175.32320060609652,
+     "per_writer_publish_p50_ms": 10.160083,
+     "per_writer_publish_p95_ms": 11.884084,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 177.00736306378502,
+     "per_writer_publish_p50_ms": 20.895875,
+     "per_writer_publish_p95_ms": 25.897917,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 175.73792905591606,
+     "per_writer_publish_p50_ms": 40.219916,
+     "per_writer_publish_p95_ms": 54.613667,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 154.44123523065196,
+     "per_writer_publish_p50_ms": 104.877917,
+     "per_writer_publish_p95_ms": 113.690959,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "ab3-b0-01",
+   "ambient_load_1min": 2.04,
+   "labels": {
+    "group_commit": true,
+    "head_registry": false,
+    "publish_rebase": false,
+    "sync_linger_us": 0
+   },
+   "s1_bus_roundtrip_p50_us": 6452,
+   "s1_bus_roundtrip_p95_us": 8582,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 145.76239563412472,
+     "per_writer_publish_p50_ms": 12.673541,
+     "per_writer_publish_p95_ms": 14.038041,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 217.563,
+     "publish_hold_ms": 0.0
+    },
+    "4": {
+     "msgs_per_s": 152.19515832957444,
+     "per_writer_publish_p50_ms": 11.278333,
+     "per_writer_publish_p95_ms": 23.504666,
+     "batch_per_sync": 0.970873786407767,
+     "group_syncs": 103,
+     "group_sync_total_ms": 424.686,
+     "publish_hold_ms": 0.0
+    },
+    "8": {
+     "msgs_per_s": 182.6423833012633,
+     "per_writer_publish_p50_ms": 18.646375,
+     "per_writer_publish_p95_ms": 94.730583,
+     "batch_per_sync": 0.9803921568627451,
+     "group_syncs": 204,
+     "group_sync_total_ms": 808.799,
+     "publish_hold_ms": 0.0
+    },
+    "16": {
+     "msgs_per_s": 203.79157631044916,
+     "per_writer_publish_p50_ms": 28.236875,
+     "per_writer_publish_p95_ms": 181.451583,
+     "batch_per_sync": 0.9925558312655087,
+     "group_syncs": 403,
+     "group_sync_total_ms": 1721.059,
+     "publish_hold_ms": 0.0
+    }
+   }
+  },
+  {
+   "run": "ab3-b0-02",
+   "ambient_load_1min": 2.01,
+   "labels": {
+    "group_commit": true,
+    "head_registry": false,
+    "publish_rebase": false,
+    "sync_linger_us": 0
+   },
+   "s1_bus_roundtrip_p50_us": 7275,
+   "s1_bus_roundtrip_p95_us": 8742,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 148.37266698670058,
+     "per_writer_publish_p50_ms": 12.188333,
+     "per_writer_publish_p95_ms": 13.804083,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 218.754,
+     "publish_hold_ms": 0.0
+    },
+    "4": {
+     "msgs_per_s": 161.541526167607,
+     "per_writer_publish_p50_ms": 13.50025,
+     "per_writer_publish_p95_ms": 30.1725,
+     "batch_per_sync": 0.970873786407767,
+     "group_syncs": 103,
+     "group_sync_total_ms": 430.026,
+     "publish_hold_ms": 0.0
+    },
+    "8": {
+     "msgs_per_s": 196.8693264844017,
+     "per_writer_publish_p50_ms": 19.20025,
+     "per_writer_publish_p95_ms": 115.6575,
+     "batch_per_sync": 0.9803921568627451,
+     "group_syncs": 204,
+     "group_sync_total_ms": 839.599,
+     "publish_hold_ms": 0.0
+    },
+    "16": {
+     "msgs_per_s": 211.64425695702784,
+     "per_writer_publish_p50_ms": 28.62575,
+     "per_writer_publish_p95_ms": 193.198417,
+     "batch_per_sync": 0.9925558312655087,
+     "group_syncs": 403,
+     "group_sync_total_ms": 1661.933,
+     "publish_hold_ms": 0.0
+    }
+   }
+  },
+  {
+   "run": "ab3-b0-03",
+   "ambient_load_1min": 1.92,
+   "labels": {
+    "group_commit": true,
+    "head_registry": false,
+    "publish_rebase": false,
+    "sync_linger_us": 0
+   },
+   "s1_bus_roundtrip_p50_us": 6255,
+   "s1_bus_roundtrip_p95_us": 8283,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 146.60746657166501,
+     "per_writer_publish_p50_ms": 12.58475,
+     "per_writer_publish_p95_ms": 14.008667,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 218.445,
+     "publish_hold_ms": 0.0
+    },
+    "4": {
+     "msgs_per_s": 160.9984694889796,
+     "per_writer_publish_p50_ms": 11.534416,
+     "per_writer_publish_p95_ms": 24.395792,
+     "batch_per_sync": 0.970873786407767,
+     "group_syncs": 103,
+     "group_sync_total_ms": 431.493,
+     "publish_hold_ms": 0.0
+    },
+    "8": {
+     "msgs_per_s": 193.26805483811367,
+     "per_writer_publish_p50_ms": 21.307083,
+     "per_writer_publish_p95_ms": 138.477667,
+     "batch_per_sync": 0.9803921568627451,
+     "group_syncs": 204,
+     "group_sync_total_ms": 803.294,
+     "publish_hold_ms": 0.0
+    },
+    "16": {
+     "msgs_per_s": 216.09203629941038,
+     "per_writer_publish_p50_ms": 29.875208,
+     "per_writer_publish_p95_ms": 203.499541,
+     "batch_per_sync": 1.0025062656641603,
+     "group_syncs": 399,
+     "group_sync_total_ms": 1662.341,
+     "publish_hold_ms": 0.0
+    }
+   }
+  },
+  {
+   "run": "ab3-b0-04",
+   "ambient_load_1min": 1.89,
+   "labels": {
+    "group_commit": true,
+    "head_registry": false,
+    "publish_rebase": false,
+    "sync_linger_us": 0
+   },
+   "s1_bus_roundtrip_p50_us": 7046,
+   "s1_bus_roundtrip_p95_us": 8566,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 145.7253470258968,
+     "per_writer_publish_p50_ms": 12.57775,
+     "per_writer_publish_p95_ms": 14.378709,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 224.169,
+     "publish_hold_ms": 0.0
+    },
+    "4": {
+     "msgs_per_s": 165.54481333606367,
+     "per_writer_publish_p50_ms": 12.08725,
+     "per_writer_publish_p95_ms": 27.361167,
+     "batch_per_sync": 0.970873786407767,
+     "group_syncs": 103,
+     "group_sync_total_ms": 429.243,
+     "publish_hold_ms": 0.0
+    },
+    "8": {
+     "msgs_per_s": 182.98918099066555,
+     "per_writer_publish_p50_ms": 20.673209,
+     "per_writer_publish_p95_ms": 119.703625,
+     "batch_per_sync": 0.9803921568627451,
+     "group_syncs": 204,
+     "group_sync_total_ms": 811.344,
+     "publish_hold_ms": 0.0
+    },
+    "16": {
+     "msgs_per_s": 212.9090811598873,
+     "per_writer_publish_p50_ms": 30.198417,
+     "per_writer_publish_p95_ms": 190.990208,
+     "batch_per_sync": 1.0025062656641603,
+     "group_syncs": 399,
+     "group_sync_total_ms": 1672.384,
+     "publish_hold_ms": 0.0
+    }
+   }
+  },
+  {
+   "run": "ab3-b0-05",
+   "ambient_load_1min": 2.5,
+   "labels": {
+    "group_commit": true,
+    "head_registry": false,
+    "publish_rebase": false,
+    "sync_linger_us": 0
+   },
+   "s1_bus_roundtrip_p50_us": 6093,
+   "s1_bus_roundtrip_p95_us": 8209,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 146.2283146553275,
+     "per_writer_publish_p50_ms": 12.114416,
+     "per_writer_publish_p95_ms": 14.953833,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 221.325,
+     "publish_hold_ms": 0.0
+    },
+    "4": {
+     "msgs_per_s": 164.72805765646746,
+     "per_writer_publish_p50_ms": 11.802042,
+     "per_writer_publish_p95_ms": 27.026125,
+     "batch_per_sync": 0.970873786407767,
+     "group_syncs": 103,
+     "group_sync_total_ms": 424.45,
+     "publish_hold_ms": 0.0
+    },
+    "8": {
+     "msgs_per_s": 189.03873096409515,
+     "per_writer_publish_p50_ms": 19.759209,
+     "per_writer_publish_p95_ms": 111.471291,
+     "batch_per_sync": 0.975609756097561,
+     "group_syncs": 205,
+     "group_sync_total_ms": 814.662,
+     "publish_hold_ms": 0.0
+    },
+    "16": {
+     "msgs_per_s": 204.70084393306544,
+     "per_writer_publish_p50_ms": 28.885542,
+     "per_writer_publish_p95_ms": 175.63925,
+     "batch_per_sync": 0.9900990099009901,
+     "group_syncs": 404,
+     "group_sync_total_ms": 1670.726,
+     "publish_hold_ms": 0.0
+    }
+   }
+  },
+  {
+   "run": "ab3-b0-06",
+   "ambient_load_1min": 2.52,
+   "labels": {
+    "group_commit": true,
+    "head_registry": false,
+    "publish_rebase": false,
+    "sync_linger_us": 0
+   },
+   "s1_bus_roundtrip_p50_us": 6615,
+   "s1_bus_roundtrip_p95_us": 8548,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 152.85973819712638,
+     "per_writer_publish_p50_ms": 11.915,
+     "per_writer_publish_p95_ms": 13.431333,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 210.127,
+     "publish_hold_ms": 0.0
+    },
+    "4": {
+     "msgs_per_s": 168.90902803992225,
+     "per_writer_publish_p50_ms": 15.018333,
+     "per_writer_publish_p95_ms": 28.217042,
+     "batch_per_sync": 0.970873786407767,
+     "group_syncs": 103,
+     "group_sync_total_ms": 424.129,
+     "publish_hold_ms": 0.0
+    },
+    "8": {
+     "msgs_per_s": 186.2129484147574,
+     "per_writer_publish_p50_ms": 20.819959,
+     "per_writer_publish_p95_ms": 104.5155,
+     "batch_per_sync": 0.9803921568627451,
+     "group_syncs": 204,
+     "group_sync_total_ms": 817.957,
+     "publish_hold_ms": 0.0
+    },
+    "16": {
+     "msgs_per_s": 208.7765849435465,
+     "per_writer_publish_p50_ms": 27.544375,
+     "per_writer_publish_p95_ms": 185.580416,
+     "batch_per_sync": 0.9950248756218906,
+     "group_syncs": 402,
+     "group_sync_total_ms": 1683.2,
+     "publish_hold_ms": 0.0
+    }
+   }
+  },
+  {
+   "run": "ab3-b0-07",
+   "ambient_load_1min": 2.59,
+   "labels": {
+    "group_commit": true,
+    "head_registry": false,
+    "publish_rebase": false,
+    "sync_linger_us": 0
+   },
+   "s1_bus_roundtrip_p50_us": 7150,
+   "s1_bus_roundtrip_p95_us": 8938,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 144.88695738476144,
+     "per_writer_publish_p50_ms": 12.742958,
+     "per_writer_publish_p95_ms": 13.527167,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 221.688,
+     "publish_hold_ms": 0.0
+    },
+    "4": {
+     "msgs_per_s": 156.40387868919154,
+     "per_writer_publish_p50_ms": 12.010625,
+     "per_writer_publish_p95_ms": 29.414459,
+     "batch_per_sync": 0.970873786407767,
+     "group_syncs": 103,
+     "group_sync_total_ms": 439.614,
+     "publish_hold_ms": 0.0
+    },
+    "8": {
+     "msgs_per_s": 185.24912186127204,
+     "per_writer_publish_p50_ms": 22.529167,
+     "per_writer_publish_p95_ms": 88.835958,
+     "batch_per_sync": 0.9803921568627451,
+     "group_syncs": 204,
+     "group_sync_total_ms": 817.04,
+     "publish_hold_ms": 0.0
+    },
+    "16": {
+     "msgs_per_s": 213.3427109686453,
+     "per_writer_publish_p50_ms": 31.134291,
+     "per_writer_publish_p95_ms": 173.7065,
+     "batch_per_sync": 1.0025062656641603,
+     "group_syncs": 399,
+     "group_sync_total_ms": 1664.207,
+     "publish_hold_ms": 0.0
+    }
+   }
+  },
+  {
+   "run": "ab3-b0-08",
+   "ambient_load_1min": 2.78,
+   "labels": {
+    "group_commit": true,
+    "head_registry": false,
+    "publish_rebase": false,
+    "sync_linger_us": 0
+   },
+   "s1_bus_roundtrip_p50_us": 6221,
+   "s1_bus_roundtrip_p95_us": 8267,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 148.7428808013048,
+     "per_writer_publish_p50_ms": 12.054,
+     "per_writer_publish_p95_ms": 14.192042,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 213.517,
+     "publish_hold_ms": 0.0
+    },
+    "4": {
+     "msgs_per_s": 182.83236123652267,
+     "per_writer_publish_p50_ms": 11.448583,
+     "per_writer_publish_p95_ms": 27.079,
+     "batch_per_sync": 0.9803921568627451,
+     "group_syncs": 102,
+     "group_sync_total_ms": 428.265,
+     "publish_hold_ms": 0.0
+    },
+    "8": {
+     "msgs_per_s": 166.82538252832913,
+     "per_writer_publish_p50_ms": 19.765834,
+     "per_writer_publish_p95_ms": 127.700209,
+     "batch_per_sync": 0.9803921568627451,
+     "group_syncs": 204,
+     "group_sync_total_ms": 876.838,
+     "publish_hold_ms": 0.0
+    },
+    "16": {
+     "msgs_per_s": 210.0672589043181,
+     "per_writer_publish_p50_ms": 32.768375,
+     "per_writer_publish_p95_ms": 186.79875,
+     "batch_per_sync": 1.0,
+     "group_syncs": 400,
+     "group_sync_total_ms": 1688.566,
+     "publish_hold_ms": 0.0
+    }
+   }
+  },
+  {
+   "run": "ab3-b0-09",
+   "ambient_load_1min": 2.71,
+   "labels": {
+    "group_commit": true,
+    "head_registry": false,
+    "publish_rebase": false,
+    "sync_linger_us": 0
+   },
+   "s1_bus_roundtrip_p50_us": 6277,
+   "s1_bus_roundtrip_p95_us": 8078,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 144.7825438582521,
+     "per_writer_publish_p50_ms": 12.559583,
+     "per_writer_publish_p95_ms": 13.514833,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 225.97,
+     "publish_hold_ms": 0.0
+    },
+    "4": {
+     "msgs_per_s": 162.66774026941465,
+     "per_writer_publish_p50_ms": 12.507334,
+     "per_writer_publish_p95_ms": 26.083291,
+     "batch_per_sync": 0.970873786407767,
+     "group_syncs": 103,
+     "group_sync_total_ms": 435.136,
+     "publish_hold_ms": 0.0
+    },
+    "8": {
+     "msgs_per_s": 194.96847298864125,
+     "per_writer_publish_p50_ms": 22.811667,
+     "per_writer_publish_p95_ms": 122.975208,
+     "batch_per_sync": 0.9803921568627451,
+     "group_syncs": 204,
+     "group_sync_total_ms": 811.031,
+     "publish_hold_ms": 0.0
+    },
+    "16": {
+     "msgs_per_s": 211.84343371869682,
+     "per_writer_publish_p50_ms": 30.140166,
+     "per_writer_publish_p95_ms": 183.687666,
+     "batch_per_sync": 0.9950248756218906,
+     "group_syncs": 402,
+     "group_sync_total_ms": 1656.289,
+     "publish_hold_ms": 0.0
+    }
+   }
+  },
+  {
+   "run": "ab3-b0-10",
+   "ambient_load_1min": 2.19,
+   "labels": {
+    "group_commit": true,
+    "head_registry": false,
+    "publish_rebase": false,
+    "sync_linger_us": 0
+   },
+   "s1_bus_roundtrip_p50_us": 6118,
+   "s1_bus_roundtrip_p95_us": 8158,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 149.23867739287624,
+     "per_writer_publish_p50_ms": 12.036208,
+     "per_writer_publish_p95_ms": 15.048916,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 223.673,
+     "publish_hold_ms": 0.0
+    },
+    "4": {
+     "msgs_per_s": 167.25391383482778,
+     "per_writer_publish_p50_ms": 11.807208,
+     "per_writer_publish_p95_ms": 25.460125,
+     "batch_per_sync": 0.970873786407767,
+     "group_syncs": 103,
+     "group_sync_total_ms": 424.416,
+     "publish_hold_ms": 0.0
+    },
+    "8": {
+     "msgs_per_s": 186.8473772037005,
+     "per_writer_publish_p50_ms": 21.008125,
+     "per_writer_publish_p95_ms": 101.665,
+     "batch_per_sync": 0.9803921568627451,
+     "group_syncs": 204,
+     "group_sync_total_ms": 861.715,
+     "publish_hold_ms": 0.0
+    },
+    "16": {
+     "msgs_per_s": 208.0584053899061,
+     "per_writer_publish_p50_ms": 30.877,
+     "per_writer_publish_p95_ms": 181.676916,
+     "batch_per_sync": 0.9925558312655087,
+     "group_syncs": 403,
+     "group_sync_total_ms": 1680.713,
+     "publish_hold_ms": 0.0
+    }
+   }
+  },
+  {
+   "run": "ab3-b0-11",
+   "ambient_load_1min": 2.34,
+   "labels": {
+    "group_commit": true,
+    "head_registry": false,
+    "publish_rebase": false,
+    "sync_linger_us": 0
+   },
+   "s1_bus_roundtrip_p50_us": 6633,
+   "s1_bus_roundtrip_p95_us": 8454,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 143.65213759178718,
+     "per_writer_publish_p50_ms": 12.27625,
+     "per_writer_publish_p95_ms": 13.89875,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 226.199,
+     "publish_hold_ms": 0.0
+    },
+    "4": {
+     "msgs_per_s": 155.26327978049733,
+     "per_writer_publish_p50_ms": 11.82275,
+     "per_writer_publish_p95_ms": 24.724875,
+     "batch_per_sync": 0.970873786407767,
+     "group_syncs": 103,
+     "group_sync_total_ms": 426.716,
+     "publish_hold_ms": 0.0
+    },
+    "8": {
+     "msgs_per_s": 185.05322766948245,
+     "per_writer_publish_p50_ms": 21.751,
+     "per_writer_publish_p95_ms": 131.046584,
+     "batch_per_sync": 0.9803921568627451,
+     "group_syncs": 204,
+     "group_sync_total_ms": 802.244,
+     "publish_hold_ms": 0.0
+    },
+    "16": {
+     "msgs_per_s": 214.48485010203174,
+     "per_writer_publish_p50_ms": 30.188333,
+     "per_writer_publish_p95_ms": 167.849291,
+     "batch_per_sync": 1.0025062656641603,
+     "group_syncs": 399,
+     "group_sync_total_ms": 1639.49,
+     "publish_hold_ms": 0.0
+    }
+   }
+  },
+  {
+   "run": "ab3-b0-12",
+   "ambient_load_1min": 1.95,
+   "labels": {
+    "group_commit": true,
+    "head_registry": false,
+    "publish_rebase": false,
+    "sync_linger_us": 0
+   },
+   "s1_bus_roundtrip_p50_us": 6210,
+   "s1_bus_roundtrip_p95_us": 8400,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 144.40323737617874,
+     "per_writer_publish_p50_ms": 12.847041,
+     "per_writer_publish_p95_ms": 13.7575,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 223.839,
+     "publish_hold_ms": 0.0
+    },
+    "4": {
+     "msgs_per_s": 202.04620638739948,
+     "per_writer_publish_p50_ms": 14.462833,
+     "per_writer_publish_p95_ms": 25.969666,
+     "batch_per_sync": 0.970873786407767,
+     "group_syncs": 103,
+     "group_sync_total_ms": 419.936,
+     "publish_hold_ms": 0.0
+    },
+    "8": {
+     "msgs_per_s": 191.41124205005468,
+     "per_writer_publish_p50_ms": 19.668208,
+     "per_writer_publish_p95_ms": 119.48925,
+     "batch_per_sync": 0.975609756097561,
+     "group_syncs": 205,
+     "group_sync_total_ms": 805.222,
+     "publish_hold_ms": 0.0
+    },
+    "16": {
+     "msgs_per_s": 217.03363621802455,
+     "per_writer_publish_p50_ms": 29.977291,
+     "per_writer_publish_p95_ms": 195.656375,
+     "batch_per_sync": 1.0050251256281406,
+     "group_syncs": 398,
+     "group_sync_total_ms": 1679.163,
+     "publish_hold_ms": 0.0
+    }
+   }
+  },
+  {
+   "run": "ab3-t9-01",
+   "ambient_load_1min": 1.96,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true,
+    "sync_linger_us": 300
+   },
+   "s1_bus_roundtrip_p50_us": 6551,
+   "s1_bus_roundtrip_p95_us": 8153,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 143.26308905305245,
+     "per_writer_publish_p50_ms": 12.688542,
+     "per_writer_publish_p95_ms": 13.928416,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 217.914,
+     "publish_hold_ms": 111.469
+    },
+    "4": {
+     "msgs_per_s": 336.6816321652164,
+     "per_writer_publish_p50_ms": 9.90125,
+     "per_writer_publish_p95_ms": 12.201042,
+     "batch_per_sync": 3.225806451612903,
+     "group_syncs": 31,
+     "group_sync_total_ms": 138.432,
+     "publish_hold_ms": 128.145
+    },
+    "8": {
+     "msgs_per_s": 551.013837773057,
+     "per_writer_publish_p50_ms": 12.122625,
+     "per_writer_publish_p95_ms": 15.290125,
+     "batch_per_sync": 6.896551724137931,
+     "group_syncs": 29,
+     "group_sync_total_ms": 133.989,
+     "publish_hold_ms": 199.956
+    },
+    "16": {
+     "msgs_per_s": 639.9994880004097,
+     "per_writer_publish_p50_ms": 21.090292,
+     "per_writer_publish_p95_ms": 30.922667,
+     "batch_per_sync": 14.814814814814815,
+     "group_syncs": 27,
+     "group_sync_total_ms": 143.156,
+     "publish_hold_ms": 398.009
+    }
+   }
+  },
+  {
+   "run": "ab3-t9-02",
+   "ambient_load_1min": 2.17,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true,
+    "sync_linger_us": 300
+   },
+   "s1_bus_roundtrip_p50_us": 6198,
+   "s1_bus_roundtrip_p95_us": 8186,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 142.45697429700382,
+     "per_writer_publish_p50_ms": 12.685625,
+     "per_writer_publish_p95_ms": 14.228166,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 219.141,
+     "publish_hold_ms": 113.679
+    },
+    "4": {
+     "msgs_per_s": 343.69118316119415,
+     "per_writer_publish_p50_ms": 9.810541,
+     "per_writer_publish_p95_ms": 13.464709,
+     "batch_per_sync": 3.4482758620689653,
+     "group_syncs": 29,
+     "group_sync_total_ms": 128.256,
+     "publish_hold_ms": 136.322
+    },
+    "8": {
+     "msgs_per_s": 560.0953743845791,
+     "per_writer_publish_p50_ms": 11.852166,
+     "per_writer_publish_p95_ms": 15.055166,
+     "batch_per_sync": 7.142857142857143,
+     "group_syncs": 28,
+     "group_sync_total_ms": 125.771,
+     "publish_hold_ms": 191.776
+    },
+    "16": {
+     "msgs_per_s": 621.9841059736519,
+     "per_writer_publish_p50_ms": 21.471042,
+     "per_writer_publish_p95_ms": 31.350125,
+     "batch_per_sync": 14.814814814814815,
+     "group_syncs": 27,
+     "group_sync_total_ms": 146.5,
+     "publish_hold_ms": 412.628
+    }
+   }
+  },
+  {
+   "run": "ab3-t9-03",
+   "ambient_load_1min": 2.33,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true,
+    "sync_linger_us": 300
+   },
+   "s1_bus_roundtrip_p50_us": 6408,
+   "s1_bus_roundtrip_p95_us": 8081,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 141.60964643325474,
+     "per_writer_publish_p50_ms": 12.796041,
+     "per_writer_publish_p95_ms": 14.7015,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 219.917,
+     "publish_hold_ms": 115.724
+    },
+    "4": {
+     "msgs_per_s": 358.3329807934024,
+     "per_writer_publish_p50_ms": 9.463541,
+     "per_writer_publish_p95_ms": 14.315625,
+     "batch_per_sync": 3.5714285714285716,
+     "group_syncs": 28,
+     "group_sync_total_ms": 120.299,
+     "publish_hold_ms": 122.316
+    },
+    "8": {
+     "msgs_per_s": 579.8577699927878,
+     "per_writer_publish_p50_ms": 11.514,
+     "per_writer_publish_p95_ms": 15.5345,
+     "batch_per_sync": 7.142857142857143,
+     "group_syncs": 28,
+     "group_sync_total_ms": 124.762,
+     "publish_hold_ms": 186.175
+    },
+    "16": {
+     "msgs_per_s": 657.8901835495192,
+     "per_writer_publish_p50_ms": 20.566292,
+     "per_writer_publish_p95_ms": 29.797625,
+     "batch_per_sync": 14.814814814814815,
+     "group_syncs": 27,
+     "group_sync_total_ms": 146.044,
+     "publish_hold_ms": 383.826
+    }
+   }
+  },
+  {
+   "run": "ab3-t9-04",
+   "ambient_load_1min": 2.67,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true,
+    "sync_linger_us": 300
+   },
+   "s1_bus_roundtrip_p50_us": 6436,
+   "s1_bus_roundtrip_p95_us": 8173,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 138.90486950827895,
+     "per_writer_publish_p50_ms": 13.260708,
+     "per_writer_publish_p95_ms": 14.730417,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 224.887,
+     "publish_hold_ms": 116.712
+    },
+    "4": {
+     "msgs_per_s": 345.96694123963925,
+     "per_writer_publish_p50_ms": 9.663416,
+     "per_writer_publish_p95_ms": 14.103917,
+     "batch_per_sync": 3.5714285714285716,
+     "group_syncs": 28,
+     "group_sync_total_ms": 128.523,
+     "publish_hold_ms": 124.307
+    },
+    "8": {
+     "msgs_per_s": 589.2426390704697,
+     "per_writer_publish_p50_ms": 11.371167,
+     "per_writer_publish_p95_ms": 15.372208,
+     "batch_per_sync": 7.407407407407407,
+     "group_syncs": 27,
+     "group_sync_total_ms": 122.891,
+     "publish_hold_ms": 165.119
+    },
+    "16": {
+     "msgs_per_s": 683.2436283415115,
+     "per_writer_publish_p50_ms": 19.749792,
+     "per_writer_publish_p95_ms": 29.076291,
+     "batch_per_sync": 14.814814814814815,
+     "group_syncs": 27,
+     "group_sync_total_ms": 137.953,
+     "publish_hold_ms": 366.364
+    }
+   }
+  },
+  {
+   "run": "ab3-t9-05",
+   "ambient_load_1min": 2.37,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true,
+    "sync_linger_us": 300
+   },
+   "s1_bus_roundtrip_p50_us": 5938,
+   "s1_bus_roundtrip_p95_us": 7483,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 168.8980685664747,
+     "per_writer_publish_p50_ms": 9.977667,
+     "per_writer_publish_p95_ms": 13.891375,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 226.552,
+     "publish_hold_ms": 51.389
+    },
+    "4": {
+     "msgs_per_s": 434.99057012217423,
+     "per_writer_publish_p50_ms": 7.423959,
+     "per_writer_publish_p95_ms": 11.218708,
+     "batch_per_sync": 3.5714285714285716,
+     "group_syncs": 28,
+     "group_sync_total_ms": 128.227,
+     "publish_hold_ms": 79.348
+    },
+    "8": {
+     "msgs_per_s": 606.982345539116,
+     "per_writer_publish_p50_ms": 11.212917,
+     "per_writer_publish_p95_ms": 14.530917,
+     "batch_per_sync": 7.407407407407407,
+     "group_syncs": 27,
+     "group_sync_total_ms": 123.891,
+     "publish_hold_ms": 153.972
+    },
+    "16": {
+     "msgs_per_s": 657.4041608808733,
+     "per_writer_publish_p50_ms": 20.247542,
+     "per_writer_publish_p95_ms": 29.874416,
+     "batch_per_sync": 14.814814814814815,
+     "group_syncs": 27,
+     "group_sync_total_ms": 140.493,
+     "publish_hold_ms": 386.569
+    }
+   }
+  },
+  {
+   "run": "ab3-t9-06",
+   "ambient_load_1min": 2.53,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true,
+    "sync_linger_us": 300
+   },
+   "s1_bus_roundtrip_p50_us": 6149,
+   "s1_bus_roundtrip_p95_us": 8184,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 150.11021857810118,
+     "per_writer_publish_p50_ms": 12.384584,
+     "per_writer_publish_p95_ms": 13.932792,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 217.07,
+     "publish_hold_ms": 97.99
+    },
+    "4": {
+     "msgs_per_s": 342.56263764680625,
+     "per_writer_publish_p50_ms": 9.844292,
+     "per_writer_publish_p95_ms": 11.857792,
+     "batch_per_sync": 3.3333333333333335,
+     "group_syncs": 30,
+     "group_sync_total_ms": 135.121,
+     "publish_hold_ms": 125.045
+    },
+    "8": {
+     "msgs_per_s": 593.6429007915115,
+     "per_writer_publish_p50_ms": 11.455709,
+     "per_writer_publish_p95_ms": 15.493917,
+     "batch_per_sync": 7.407407407407407,
+     "group_syncs": 27,
+     "group_sync_total_ms": 118.969,
+     "publish_hold_ms": 168.991
+    },
+    "16": {
+     "msgs_per_s": 688.5265717095458,
+     "per_writer_publish_p50_ms": 18.779208,
+     "per_writer_publish_p95_ms": 28.288584,
+     "batch_per_sync": 14.814814814814815,
+     "group_syncs": 27,
+     "group_sync_total_ms": 133.916,
+     "publish_hold_ms": 355.715
+    }
+   }
+  },
+  {
+   "run": "ab3-t9-07",
+   "ambient_load_1min": 2.91,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true,
+    "sync_linger_us": 300
+   },
+   "s1_bus_roundtrip_p50_us": 6433,
+   "s1_bus_roundtrip_p95_us": 8636,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 144.1162037774298,
+     "per_writer_publish_p50_ms": 12.70475,
+     "per_writer_publish_p95_ms": 14.494458,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 217.232,
+     "publish_hold_ms": 112.267
+    },
+    "4": {
+     "msgs_per_s": 329.8269528919476,
+     "per_writer_publish_p50_ms": 9.986083,
+     "per_writer_publish_p95_ms": 15.412334,
+     "batch_per_sync": 3.225806451612903,
+     "group_syncs": 31,
+     "group_sync_total_ms": 137.181,
+     "publish_hold_ms": 135.589
+    },
+    "8": {
+     "msgs_per_s": 578.6974244347754,
+     "per_writer_publish_p50_ms": 11.336291,
+     "per_writer_publish_p95_ms": 16.11025,
+     "batch_per_sync": 7.142857142857143,
+     "group_syncs": 28,
+     "group_sync_total_ms": 121.471,
+     "publish_hold_ms": 194.008
+    },
+    "16": {
+     "msgs_per_s": 673.165754418241,
+     "per_writer_publish_p50_ms": 19.649792,
+     "per_writer_publish_p95_ms": 30.028917,
+     "batch_per_sync": 14.814814814814815,
+     "group_syncs": 27,
+     "group_sync_total_ms": 137.368,
+     "publish_hold_ms": 375.972
+    }
+   }
+  },
+  {
+   "run": "ab3-t9-08",
+   "ambient_load_1min": 2.72,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true,
+    "sync_linger_us": 300
+   },
+   "s1_bus_roundtrip_p50_us": 6171,
+   "s1_bus_roundtrip_p95_us": 8527,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 142.03319812956482,
+     "per_writer_publish_p50_ms": 12.836583,
+     "per_writer_publish_p95_ms": 14.16725,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 221.122,
+     "publish_hold_ms": 113.019
+    },
+    "4": {
+     "msgs_per_s": 333.3602343930481,
+     "per_writer_publish_p50_ms": 9.888625,
+     "per_writer_publish_p95_ms": 16.869083,
+     "batch_per_sync": 3.3333333333333335,
+     "group_syncs": 30,
+     "group_sync_total_ms": 135.896,
+     "publish_hold_ms": 132.478
+    },
+    "8": {
+     "msgs_per_s": 577.937107589373,
+     "per_writer_publish_p50_ms": 11.51525,
+     "per_writer_publish_p95_ms": 15.690625,
+     "batch_per_sync": 7.142857142857143,
+     "group_syncs": 28,
+     "group_sync_total_ms": 124.798,
+     "publish_hold_ms": 190.367
+    },
+    "16": {
+     "msgs_per_s": 676.8271587483024,
+     "per_writer_publish_p50_ms": 19.60125,
+     "per_writer_publish_p95_ms": 28.121584,
+     "batch_per_sync": 14.814814814814815,
+     "group_syncs": 27,
+     "group_sync_total_ms": 137.205,
+     "publish_hold_ms": 368.934
+    }
+   }
+  },
+  {
+   "run": "ab3-t9-09",
+   "ambient_load_1min": 2.41,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true,
+    "sync_linger_us": 300
+   },
+   "s1_bus_roundtrip_p50_us": 6427,
+   "s1_bus_roundtrip_p95_us": 8246,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 139.65241909411665,
+     "per_writer_publish_p50_ms": 12.8815,
+     "per_writer_publish_p95_ms": 14.448,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 217.923,
+     "publish_hold_ms": 120.358
+    },
+    "4": {
+     "msgs_per_s": 341.36620119996905,
+     "per_writer_publish_p50_ms": 9.120167,
+     "per_writer_publish_p95_ms": 15.014042,
+     "batch_per_sync": 3.125,
+     "group_syncs": 32,
+     "group_sync_total_ms": 134.914,
+     "publish_hold_ms": 127.906
+    },
+    "8": {
+     "msgs_per_s": 571.5343052750474,
+     "per_writer_publish_p50_ms": 11.57575,
+     "per_writer_publish_p95_ms": 15.654041,
+     "batch_per_sync": 7.407407407407407,
+     "group_syncs": 27,
+     "group_sync_total_ms": 117.727,
+     "publish_hold_ms": 176.912
+    },
+    "16": {
+     "msgs_per_s": 668.8520482096584,
+     "per_writer_publish_p50_ms": 20.07825,
+     "per_writer_publish_p95_ms": 29.86475,
+     "batch_per_sync": 14.814814814814815,
+     "group_syncs": 27,
+     "group_sync_total_ms": 140.338,
+     "publish_hold_ms": 378.586
+    }
+   }
+  },
+  {
+   "run": "ab3-t9-10",
+   "ambient_load_1min": 2.14,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true,
+    "sync_linger_us": 300
+   },
+   "s1_bus_roundtrip_p50_us": 6501,
+   "s1_bus_roundtrip_p95_us": 7996,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 136.2390243491861,
+     "per_writer_publish_p50_ms": 13.015208,
+     "per_writer_publish_p95_ms": 15.471958,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 225.221,
+     "publish_hold_ms": 122.042
+    },
+    "4": {
+     "msgs_per_s": 336.7797600267737,
+     "per_writer_publish_p50_ms": 9.247292,
+     "per_writer_publish_p95_ms": 11.348125,
+     "batch_per_sync": 3.225806451612903,
+     "group_syncs": 31,
+     "group_sync_total_ms": 136.822,
+     "publish_hold_ms": 129.88
+    },
+    "8": {
+     "msgs_per_s": 546.4554272537715,
+     "per_writer_publish_p50_ms": 12.194791,
+     "per_writer_publish_p95_ms": 17.0435,
+     "batch_per_sync": 6.896551724137931,
+     "group_syncs": 29,
+     "group_sync_total_ms": 130.64,
+     "publish_hold_ms": 206.713
+    },
+    "16": {
+     "msgs_per_s": 643.0794078665004,
+     "per_writer_publish_p50_ms": 21.0675,
+     "per_writer_publish_p95_ms": 31.149458,
+     "batch_per_sync": 14.814814814814815,
+     "group_syncs": 27,
+     "group_sync_total_ms": 146.559,
+     "publish_hold_ms": 399.669
+    }
+   }
+  },
+  {
+   "run": "ab3-t9-11",
+   "ambient_load_1min": 2.12,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true,
+    "sync_linger_us": 300
+   },
+   "s1_bus_roundtrip_p50_us": 6788,
+   "s1_bus_roundtrip_p95_us": 8550,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 141.13520942748875,
+     "per_writer_publish_p50_ms": 12.797416,
+     "per_writer_publish_p95_ms": 14.663458,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 218.261,
+     "publish_hold_ms": 117.33
+    },
+    "4": {
+     "msgs_per_s": 328.13355618501924,
+     "per_writer_publish_p50_ms": 9.946208,
+     "per_writer_publish_p95_ms": 10.939083,
+     "batch_per_sync": 3.0303030303030303,
+     "group_syncs": 33,
+     "group_sync_total_ms": 145.124,
+     "publish_hold_ms": 130.114
+    },
+    "8": {
+     "msgs_per_s": 561.7726371536716,
+     "per_writer_publish_p50_ms": 11.847041,
+     "per_writer_publish_p95_ms": 16.455667,
+     "batch_per_sync": 7.142857142857143,
+     "group_syncs": 28,
+     "group_sync_total_ms": 128.281,
+     "publish_hold_ms": 198.446
+    },
+    "16": {
+     "msgs_per_s": 648.2735260488458,
+     "per_writer_publish_p50_ms": 20.82125,
+     "per_writer_publish_p95_ms": 31.309917,
+     "batch_per_sync": 14.814814814814815,
+     "group_syncs": 27,
+     "group_sync_total_ms": 146.616,
+     "publish_hold_ms": 391.511
+    }
+   }
+  },
+  {
+   "run": "ab3-t9-12",
+   "ambient_load_1min": 2.03,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true,
+    "sync_linger_us": 300
+   },
+   "s1_bus_roundtrip_p50_us": 6408,
+   "s1_bus_roundtrip_p95_us": 8113,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 147.4668695622034,
+     "per_writer_publish_p50_ms": 12.219083,
+     "per_writer_publish_p95_ms": 13.579917,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 214.89,
+     "publish_hold_ms": 106.356
+    },
+    "4": {
+     "msgs_per_s": 341.36289991197106,
+     "per_writer_publish_p50_ms": 9.002875,
+     "per_writer_publish_p95_ms": 11.283416,
+     "batch_per_sync": 3.225806451612903,
+     "group_syncs": 31,
+     "group_sync_total_ms": 128.876,
+     "publish_hold_ms": 133.672
+    },
+    "8": {
+     "msgs_per_s": 555.0452854649106,
+     "per_writer_publish_p50_ms": 11.879875,
+     "per_writer_publish_p95_ms": 17.04575,
+     "batch_per_sync": 6.896551724137931,
+     "group_syncs": 29,
+     "group_sync_total_ms": 124.14,
+     "publish_hold_ms": 206.695
+    },
+    "16": {
+     "msgs_per_s": 658.9770448591885,
+     "per_writer_publish_p50_ms": 20.233375,
+     "per_writer_publish_p95_ms": 29.013666,
+     "batch_per_sync": 14.814814814814815,
+     "group_syncs": 27,
+     "group_sync_total_ms": 137.341,
+     "publish_hold_ms": 382.859
+    }
+   }
+  },
+  {
+   "run": "ab3-t9L0-01",
+   "ambient_load_1min": 1.73,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true,
+    "sync_linger_us": 0
+   },
+   "s1_bus_roundtrip_p50_us": 6413,
+   "s1_bus_roundtrip_p95_us": 8085,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 140.03835404049667,
+     "per_writer_publish_p50_ms": 13.154,
+     "per_writer_publish_p95_ms": 14.261583,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 222.217,
+     "publish_hold_ms": 118.177
+    },
+    "4": {
+     "msgs_per_s": 347.1376978088235,
+     "per_writer_publish_p50_ms": 8.90325,
+     "per_writer_publish_p95_ms": 13.206584,
+     "batch_per_sync": 2.7027027027027026,
+     "group_syncs": 37,
+     "group_sync_total_ms": 150.821,
+     "publish_hold_ms": 119.473
+    },
+    "8": {
+     "msgs_per_s": 576.3869400806149,
+     "per_writer_publish_p50_ms": 10.867667,
+     "per_writer_publish_p95_ms": 18.012583,
+     "batch_per_sync": 6.0606060606060606,
+     "group_syncs": 33,
+     "group_sync_total_ms": 135.926,
+     "publish_hold_ms": 188.703
+    },
+    "16": {
+     "msgs_per_s": 706.6193673327658,
+     "per_writer_publish_p50_ms": 18.070708,
+     "per_writer_publish_p95_ms": 30.611125,
+     "batch_per_sync": 12.5,
+     "group_syncs": 32,
+     "group_sync_total_ms": 141.498,
+     "publish_hold_ms": 404.29
+    }
+   }
+  },
+  {
+   "run": "ab3-t9L0-02",
+   "ambient_load_1min": 2.1,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true,
+    "sync_linger_us": 0
+   },
+   "s1_bus_roundtrip_p50_us": 6470,
+   "s1_bus_roundtrip_p95_us": 8057,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 141.98012835900917,
+     "per_writer_publish_p50_ms": 12.887333,
+     "per_writer_publish_p95_ms": 13.81125,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 221.364,
+     "publish_hold_ms": 112.238
+    },
+    "4": {
+     "msgs_per_s": 344.9145082310519,
+     "per_writer_publish_p50_ms": 8.877417,
+     "per_writer_publish_p95_ms": 13.860167,
+     "batch_per_sync": 2.7777777777777777,
+     "group_syncs": 36,
+     "group_sync_total_ms": 145.339,
+     "publish_hold_ms": 117.812
+    },
+    "8": {
+     "msgs_per_s": 569.9356786551269,
+     "per_writer_publish_p50_ms": 10.73,
+     "per_writer_publish_p95_ms": 18.077916,
+     "batch_per_sync": 5.714285714285714,
+     "group_syncs": 35,
+     "group_sync_total_ms": 142.779,
+     "publish_hold_ms": 189.945
+    },
+    "16": {
+     "msgs_per_s": 668.7908679603163,
+     "per_writer_publish_p50_ms": 18.735208,
+     "per_writer_publish_p95_ms": 31.836709,
+     "batch_per_sync": 12.121212121212121,
+     "group_syncs": 33,
+     "group_sync_total_ms": 149.081,
+     "publish_hold_ms": 428.392
+    }
+   }
+  },
+  {
+   "run": "ab3-t9L0-03",
+   "ambient_load_1min": 1.71,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true,
+    "sync_linger_us": 0
+   },
+   "s1_bus_roundtrip_p50_us": 6379,
+   "s1_bus_roundtrip_p95_us": 7939,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 142.00721264857563,
+     "per_writer_publish_p50_ms": 12.892125,
+     "per_writer_publish_p95_ms": 13.814209,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 220.291,
+     "publish_hold_ms": 113.3
+    },
+    "4": {
+     "msgs_per_s": 336.69249527949546,
+     "per_writer_publish_p50_ms": 8.949042,
+     "per_writer_publish_p95_ms": 14.158333,
+     "batch_per_sync": 2.7027027027027026,
+     "group_syncs": 37,
+     "group_sync_total_ms": 156.311,
+     "publish_hold_ms": 121.223
+    },
+    "8": {
+     "msgs_per_s": 591.9681757908695,
+     "per_writer_publish_p50_ms": 10.975917,
+     "per_writer_publish_p95_ms": 16.668334,
+     "batch_per_sync": 6.0606060606060606,
+     "group_syncs": 33,
+     "group_sync_total_ms": 132.322,
+     "publish_hold_ms": 188.398
+    },
+    "16": {
+     "msgs_per_s": 696.7857631590142,
+     "per_writer_publish_p50_ms": 18.204042,
+     "per_writer_publish_p95_ms": 30.003875,
+     "batch_per_sync": 12.121212121212121,
+     "group_syncs": 33,
+     "group_sync_total_ms": 144.804,
+     "publish_hold_ms": 409.988
+    }
+   }
+  },
+  {
+   "run": "ab3-t9L0-04",
+   "ambient_load_1min": 1.91,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true,
+    "sync_linger_us": 0
+   },
+   "s1_bus_roundtrip_p50_us": 6303,
+   "s1_bus_roundtrip_p95_us": 7996,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 138.89478883086335,
+     "per_writer_publish_p50_ms": 12.860292,
+     "per_writer_publish_p95_ms": 15.050167,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 224.955,
+     "publish_hold_ms": 114.692
+    },
+    "4": {
+     "msgs_per_s": 349.6224373108003,
+     "per_writer_publish_p50_ms": 8.899166,
+     "per_writer_publish_p95_ms": 14.0825,
+     "batch_per_sync": 2.7777777777777777,
+     "group_syncs": 36,
+     "group_sync_total_ms": 141.999,
+     "publish_hold_ms": 118.134
+    },
+    "8": {
+     "msgs_per_s": 574.9191519942508,
+     "per_writer_publish_p50_ms": 10.732292,
+     "per_writer_publish_p95_ms": 19.410583,
+     "batch_per_sync": 6.0606060606060606,
+     "group_syncs": 33,
+     "group_sync_total_ms": 130.733,
+     "publish_hold_ms": 198.483
+    },
+    "16": {
+     "msgs_per_s": 694.3218436005748,
+     "per_writer_publish_p50_ms": 18.110958,
+     "per_writer_publish_p95_ms": 28.830292,
+     "batch_per_sync": 12.5,
+     "group_syncs": 32,
+     "group_sync_total_ms": 149.109,
+     "publish_hold_ms": 399.259
+    }
+   }
+  },
+  {
+   "run": "ab4-b0-05",
+   "ambient_load_1min": 1.16,
+   "labels": {
+    "group_commit": true,
+    "head_registry": false,
+    "publish_rebase": false,
+    "sync_linger_us": 0
+   },
+   "s1_bus_roundtrip_p50_us": 6451,
+   "s1_bus_roundtrip_p95_us": 8175,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 151.2260078464098,
+     "per_writer_publish_p50_ms": 12.132833,
+     "per_writer_publish_p95_ms": 13.143917,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 213.971,
+     "publish_hold_ms": 0.0
+    },
+    "4": {
+     "msgs_per_s": 167.21927984385104,
+     "per_writer_publish_p50_ms": 15.693,
+     "per_writer_publish_p95_ms": 26.578166,
+     "batch_per_sync": 0.970873786407767,
+     "group_syncs": 103,
+     "group_sync_total_ms": 427.538,
+     "publish_hold_ms": 0.0
+    },
+    "8": {
+     "msgs_per_s": 187.24942948422512,
+     "per_writer_publish_p50_ms": 22.9685,
+     "per_writer_publish_p95_ms": 128.9075,
+     "batch_per_sync": 0.975609756097561,
+     "group_syncs": 205,
+     "group_sync_total_ms": 806.007,
+     "publish_hold_ms": 0.0
+    },
+    "16": {
+     "msgs_per_s": 204.2018791174568,
+     "per_writer_publish_p50_ms": 27.916917,
+     "per_writer_publish_p95_ms": 198.029416,
+     "batch_per_sync": 0.9900990099009901,
+     "group_syncs": 404,
+     "group_sync_total_ms": 1668.246,
+     "publish_hold_ms": 0.0
+    }
+   }
+  },
+  {
+   "run": "ab4-b0-06",
+   "ambient_load_1min": 1.05,
+   "labels": {
+    "group_commit": true,
+    "head_registry": false,
+    "publish_rebase": false,
+    "sync_linger_us": 0
+   },
+   "s1_bus_roundtrip_p50_us": 6614,
+   "s1_bus_roundtrip_p95_us": 8388,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 147.06295080787237,
+     "per_writer_publish_p50_ms": 12.484541,
+     "per_writer_publish_p95_ms": 14.203958,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 218.707,
+     "publish_hold_ms": 0.0
+    },
+    "4": {
+     "msgs_per_s": 164.73301000361795,
+     "per_writer_publish_p50_ms": 12.111625,
+     "per_writer_publish_p95_ms": 27.2425,
+     "batch_per_sync": 0.970873786407767,
+     "group_syncs": 103,
+     "group_sync_total_ms": 425.989,
+     "publish_hold_ms": 0.0
+    },
+    "8": {
+     "msgs_per_s": 190.48948700522055,
+     "per_writer_publish_p50_ms": 21.217708,
+     "per_writer_publish_p95_ms": 133.227625,
+     "batch_per_sync": 0.9803921568627451,
+     "group_syncs": 204,
+     "group_sync_total_ms": 798.852,
+     "publish_hold_ms": 0.0
+    },
+    "16": {
+     "msgs_per_s": 205.4476190719597,
+     "per_writer_publish_p50_ms": 31.961375,
+     "per_writer_publish_p95_ms": 171.937833,
+     "batch_per_sync": 1.0050251256281406,
+     "group_syncs": 398,
+     "group_sync_total_ms": 1674.835,
+     "publish_hold_ms": 0.0
+    }
+   }
+  },
+  {
+   "run": "ab4-b0-07",
+   "ambient_load_1min": 1.28,
+   "labels": {
+    "group_commit": true,
+    "head_registry": false,
+    "publish_rebase": false,
+    "sync_linger_us": 0
+   },
+   "s1_bus_roundtrip_p50_us": 6621,
+   "s1_bus_roundtrip_p95_us": 8825,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 144.06867479420683,
+     "per_writer_publish_p50_ms": 12.807917,
+     "per_writer_publish_p95_ms": 13.389958,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 217.355,
+     "publish_hold_ms": 0.0
+    },
+    "4": {
+     "msgs_per_s": 157.9817412950058,
+     "per_writer_publish_p50_ms": 11.869375,
+     "per_writer_publish_p95_ms": 22.579917,
+     "batch_per_sync": 0.970873786407767,
+     "group_syncs": 103,
+     "group_sync_total_ms": 424.591,
+     "publish_hold_ms": 0.0
+    },
+    "8": {
+     "msgs_per_s": 179.87371976296464,
+     "per_writer_publish_p50_ms": 20.441708,
+     "per_writer_publish_p95_ms": 128.837333,
+     "batch_per_sync": 0.9803921568627451,
+     "group_syncs": 204,
+     "group_sync_total_ms": 815.929,
+     "publish_hold_ms": 0.0
+    },
+    "16": {
+     "msgs_per_s": 202.9398114765254,
+     "per_writer_publish_p50_ms": 27.842667,
+     "per_writer_publish_p95_ms": 189.773208,
+     "batch_per_sync": 1.0075566750629723,
+     "group_syncs": 397,
+     "group_sync_total_ms": 1638.966,
+     "publish_hold_ms": 0.0
+    }
+   }
+  },
+  {
+   "run": "ab4-b0-08",
+   "ambient_load_1min": 1.12,
+   "labels": {
+    "group_commit": true,
+    "head_registry": false,
+    "publish_rebase": false,
+    "sync_linger_us": 0
+   },
+   "s1_bus_roundtrip_p50_us": 5914,
+   "s1_bus_roundtrip_p95_us": 7864,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 164.9317000841986,
+     "per_writer_publish_p50_ms": 10.075375,
+     "per_writer_publish_p95_ms": 13.933,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 216.454,
+     "publish_hold_ms": 0.0
+    },
+    "4": {
+     "msgs_per_s": 167.54372315242728,
+     "per_writer_publish_p50_ms": 14.290708,
+     "per_writer_publish_p95_ms": 27.642959,
+     "batch_per_sync": 0.970873786407767,
+     "group_syncs": 103,
+     "group_sync_total_ms": 434.657,
+     "publish_hold_ms": 0.0
+    },
+    "8": {
+     "msgs_per_s": 194.535340244591,
+     "per_writer_publish_p50_ms": 21.691709,
+     "per_writer_publish_p95_ms": 119.77675,
+     "batch_per_sync": 0.9803921568627451,
+     "group_syncs": 204,
+     "group_sync_total_ms": 804.651,
+     "publish_hold_ms": 0.0
+    },
+    "16": {
+     "msgs_per_s": 211.7620401345956,
+     "per_writer_publish_p50_ms": 28.406125,
+     "per_writer_publish_p95_ms": 183.062542,
+     "batch_per_sync": 0.9925558312655087,
+     "group_syncs": 403,
+     "group_sync_total_ms": 1667.091,
+     "publish_hold_ms": 0.0
+    }
+   }
+  },
+  {
+   "run": "ab4-b0-09",
+   "ambient_load_1min": 1.75,
+   "labels": {
+    "group_commit": true,
+    "head_registry": false,
+    "publish_rebase": false,
+    "sync_linger_us": 0
+   },
+   "s1_bus_roundtrip_p50_us": 6603,
+   "s1_bus_roundtrip_p95_us": 8165,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 150.5656561990672,
+     "per_writer_publish_p50_ms": 12.147916,
+     "per_writer_publish_p95_ms": 13.389709,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 220.816,
+     "publish_hold_ms": 0.0
+    },
+    "4": {
+     "msgs_per_s": 158.8124533268066,
+     "per_writer_publish_p50_ms": 11.120834,
+     "per_writer_publish_p95_ms": 27.1925,
+     "batch_per_sync": 0.970873786407767,
+     "group_syncs": 103,
+     "group_sync_total_ms": 426.171,
+     "publish_hold_ms": 0.0
+    },
+    "8": {
+     "msgs_per_s": 196.78894557777113,
+     "per_writer_publish_p50_ms": 18.767625,
+     "per_writer_publish_p95_ms": 118.435667,
+     "batch_per_sync": 0.975609756097561,
+     "group_syncs": 205,
+     "group_sync_total_ms": 818.397,
+     "publish_hold_ms": 0.0
+    },
+    "16": {
+     "msgs_per_s": 214.95186828127396,
+     "per_writer_publish_p50_ms": 31.0115,
+     "per_writer_publish_p95_ms": 177.26375,
+     "batch_per_sync": 1.0,
+     "group_syncs": 400,
+     "group_sync_total_ms": 1605.971,
+     "publish_hold_ms": 0.0
+    }
+   }
+  },
+  {
+   "run": "ab4-b0-10",
+   "ambient_load_1min": 1.95,
+   "labels": {
+    "group_commit": true,
+    "head_registry": false,
+    "publish_rebase": false,
+    "sync_linger_us": 0
+   },
+   "s1_bus_roundtrip_p50_us": 6425,
+   "s1_bus_roundtrip_p95_us": 8487,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 148.3479418375666,
+     "per_writer_publish_p50_ms": 12.237958,
+     "per_writer_publish_p95_ms": 14.0995,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 222.377,
+     "publish_hold_ms": 0.0
+    },
+    "4": {
+     "msgs_per_s": 165.83745644360053,
+     "per_writer_publish_p50_ms": 14.221167,
+     "per_writer_publish_p95_ms": 27.315083,
+     "batch_per_sync": 0.970873786407767,
+     "group_syncs": 103,
+     "group_sync_total_ms": 431.402,
+     "publish_hold_ms": 0.0
+    },
+    "8": {
+     "msgs_per_s": 190.8428586781198,
+     "per_writer_publish_p50_ms": 21.850334,
+     "per_writer_publish_p95_ms": 120.666875,
+     "batch_per_sync": 0.9852216748768473,
+     "group_syncs": 203,
+     "group_sync_total_ms": 826.47,
+     "publish_hold_ms": 0.0
+    },
+    "16": {
+     "msgs_per_s": 217.41914640563684,
+     "per_writer_publish_p50_ms": 28.794625,
+     "per_writer_publish_p95_ms": 198.337875,
+     "batch_per_sync": 0.9900990099009901,
+     "group_syncs": 404,
+     "group_sync_total_ms": 1629.164,
+     "publish_hold_ms": 0.0
+    }
+   }
+  },
+  {
+   "run": "ab4-b0-11",
+   "ambient_load_1min": 2.19,
+   "labels": {
+    "group_commit": true,
+    "head_registry": false,
+    "publish_rebase": false,
+    "sync_linger_us": 0
+   },
+   "s1_bus_roundtrip_p50_us": 6476,
+   "s1_bus_roundtrip_p95_us": 8139,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 149.18752459188505,
+     "per_writer_publish_p50_ms": 11.989667,
+     "per_writer_publish_p95_ms": 13.270584,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 217.46,
+     "publish_hold_ms": 0.0
+    },
+    "4": {
+     "msgs_per_s": 161.81147951314972,
+     "per_writer_publish_p50_ms": 11.462167,
+     "per_writer_publish_p95_ms": 27.650292,
+     "batch_per_sync": 0.970873786407767,
+     "group_syncs": 103,
+     "group_sync_total_ms": 423.928,
+     "publish_hold_ms": 0.0
+    },
+    "8": {
+     "msgs_per_s": 187.3323814831409,
+     "per_writer_publish_p50_ms": 20.899459,
+     "per_writer_publish_p95_ms": 125.351041,
+     "batch_per_sync": 0.975609756097561,
+     "group_syncs": 205,
+     "group_sync_total_ms": 829.278,
+     "publish_hold_ms": 0.0
+    },
+    "16": {
+     "msgs_per_s": 204.13661153766094,
+     "per_writer_publish_p50_ms": 24.757125,
+     "per_writer_publish_p95_ms": 180.522292,
+     "batch_per_sync": 1.0075566750629723,
+     "group_syncs": 397,
+     "group_sync_total_ms": 1659.673,
+     "publish_hold_ms": 0.0
+    }
+   }
+  },
+  {
+   "run": "ab4-b0-12",
+   "ambient_load_1min": 2.19,
+   "labels": {
+    "group_commit": true,
+    "head_registry": false,
+    "publish_rebase": false,
+    "sync_linger_us": 0
+   },
+   "s1_bus_roundtrip_p50_us": 5819,
+   "s1_bus_roundtrip_p95_us": 6136,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 152.364003699398,
+     "per_writer_publish_p50_ms": 12.153167,
+     "per_writer_publish_p95_ms": 13.636167,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 217.396,
+     "publish_hold_ms": 0.0
+    },
+    "4": {
+     "msgs_per_s": 163.9578213979218,
+     "per_writer_publish_p50_ms": 12.395291,
+     "per_writer_publish_p95_ms": 29.27075,
+     "batch_per_sync": 0.970873786407767,
+     "group_syncs": 103,
+     "group_sync_total_ms": 431.73,
+     "publish_hold_ms": 0.0
+    },
+    "8": {
+     "msgs_per_s": 194.96364226366154,
+     "per_writer_publish_p50_ms": 19.693125,
+     "per_writer_publish_p95_ms": 124.216708,
+     "batch_per_sync": 0.9803921568627451,
+     "group_syncs": 204,
+     "group_sync_total_ms": 818.748,
+     "publish_hold_ms": 0.0
+    },
+    "16": {
+     "msgs_per_s": 214.58785686212067,
+     "per_writer_publish_p50_ms": 30.293292,
+     "per_writer_publish_p95_ms": 188.852542,
+     "batch_per_sync": 0.9925558312655087,
+     "group_syncs": 403,
+     "group_sync_total_ms": 1673.701,
+     "publish_hold_ms": 0.0
+    }
+   }
+  },
+  {
+   "run": "ab4-t9L0-05",
+   "ambient_load_1min": 0.97,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true,
+    "sync_linger_us": 0
+   },
+   "s1_bus_roundtrip_p50_us": 6107,
+   "s1_bus_roundtrip_p95_us": 7949,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 140.7672681551621,
+     "per_writer_publish_p50_ms": 12.870292,
+     "per_writer_publish_p95_ms": 13.953792,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 218.13,
+     "publish_hold_ms": 118.411
+    },
+    "4": {
+     "msgs_per_s": 340.29617071490986,
+     "per_writer_publish_p50_ms": 9.144625,
+     "per_writer_publish_p95_ms": 14.476167,
+     "batch_per_sync": 2.7027027027027026,
+     "group_syncs": 37,
+     "group_sync_total_ms": 155.917,
+     "publish_hold_ms": 120.26
+    },
+    "8": {
+     "msgs_per_s": 591.7771814991445,
+     "per_writer_publish_p50_ms": 10.502875,
+     "per_writer_publish_p95_ms": 15.993375,
+     "batch_per_sync": 6.0606060606060606,
+     "group_syncs": 33,
+     "group_sync_total_ms": 132.179,
+     "publish_hold_ms": 187.192
+    },
+    "16": {
+     "msgs_per_s": 672.3301133326366,
+     "per_writer_publish_p50_ms": 19.34225,
+     "per_writer_publish_p95_ms": 31.050166,
+     "batch_per_sync": 12.5,
+     "group_syncs": 32,
+     "group_sync_total_ms": 136.314,
+     "publish_hold_ms": 434.663
+    }
+   }
+  },
+  {
+   "run": "ab4-t9L0-06",
+   "ambient_load_1min": 1.38,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true,
+    "sync_linger_us": 0
+   },
+   "s1_bus_roundtrip_p50_us": 6291,
+   "s1_bus_roundtrip_p95_us": 8052,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 140.79949223873354,
+     "per_writer_publish_p50_ms": 13.081666,
+     "per_writer_publish_p95_ms": 14.64275,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 219.042,
+     "publish_hold_ms": 117.602
+    },
+    "4": {
+     "msgs_per_s": 348.5107341724338,
+     "per_writer_publish_p50_ms": 8.659458,
+     "per_writer_publish_p95_ms": 13.056125,
+     "batch_per_sync": 2.7777777777777777,
+     "group_syncs": 36,
+     "group_sync_total_ms": 139.611,
+     "publish_hold_ms": 119.777
+    },
+    "8": {
+     "msgs_per_s": 576.3803638230438,
+     "per_writer_publish_p50_ms": 10.950791,
+     "per_writer_publish_p95_ms": 17.649625,
+     "batch_per_sync": 5.882352941176471,
+     "group_syncs": 34,
+     "group_sync_total_ms": 138.957,
+     "publish_hold_ms": 190.544
+    },
+    "16": {
+     "msgs_per_s": 661.1654494619007,
+     "per_writer_publish_p50_ms": 19.819334,
+     "per_writer_publish_p95_ms": 30.365917,
+     "batch_per_sync": 12.903225806451612,
+     "group_syncs": 31,
+     "group_sync_total_ms": 146.917,
+     "publish_hold_ms": 434.09
+    }
+   }
+  },
+  {
+   "run": "ab4-t9L0-07",
+   "ambient_load_1min": 1.14,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true,
+    "sync_linger_us": 0
+   },
+   "s1_bus_roundtrip_p50_us": 6458,
+   "s1_bus_roundtrip_p95_us": 8548,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 172.3167906342378,
+     "per_writer_publish_p50_ms": 10.022292,
+     "per_writer_publish_p95_ms": 12.169958,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 216.455,
+     "publish_hold_ms": 55.542
+    },
+    "4": {
+     "msgs_per_s": 344.8177267979634,
+     "per_writer_publish_p50_ms": 9.013375,
+     "per_writer_publish_p95_ms": 13.807625,
+     "batch_per_sync": 2.7027027027027026,
+     "group_syncs": 37,
+     "group_sync_total_ms": 179.057,
+     "publish_hold_ms": 95.061
+    },
+    "8": {
+     "msgs_per_s": 561.855556066688,
+     "per_writer_publish_p50_ms": 10.547,
+     "per_writer_publish_p95_ms": 15.284,
+     "batch_per_sync": 5.405405405405405,
+     "group_syncs": 37,
+     "group_sync_total_ms": 159.371,
+     "publish_hold_ms": 182.164
+    },
+    "16": {
+     "msgs_per_s": 655.6853038384227,
+     "per_writer_publish_p50_ms": 19.929125,
+     "per_writer_publish_p95_ms": 33.327834,
+     "batch_per_sync": 12.5,
+     "group_syncs": 32,
+     "group_sync_total_ms": 151.067,
+     "publish_hold_ms": 434.28
+    }
+   }
+  },
+  {
+   "run": "ab4-t9L0-08",
+   "ambient_load_1min": 1.69,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true,
+    "sync_linger_us": 0
+   },
+   "s1_bus_roundtrip_p50_us": 6147,
+   "s1_bus_roundtrip_p95_us": 7953,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 177.37069233102335,
+     "per_writer_publish_p50_ms": 9.9475,
+     "per_writer_publish_p95_ms": 11.996542,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 223.765,
+     "publish_hold_ms": 41.825
+    },
+    "4": {
+     "msgs_per_s": 399.6123089254744,
+     "per_writer_publish_p50_ms": 7.526125,
+     "per_writer_publish_p95_ms": 12.222666,
+     "batch_per_sync": 2.6315789473684212,
+     "group_syncs": 38,
+     "group_sync_total_ms": 169.809,
+     "publish_hold_ms": 66.914
+    },
+    "8": {
+     "msgs_per_s": 607.9357655070165,
+     "per_writer_publish_p50_ms": 10.0945,
+     "per_writer_publish_p95_ms": 13.988583,
+     "batch_per_sync": 5.714285714285714,
+     "group_syncs": 35,
+     "group_sync_total_ms": 142.686,
+     "publish_hold_ms": 169.081
+    },
+    "16": {
+     "msgs_per_s": 689.61410232703,
+     "per_writer_publish_p50_ms": 18.290958,
+     "per_writer_publish_p95_ms": 32.258125,
+     "batch_per_sync": 11.764705882352942,
+     "group_syncs": 34,
+     "group_sync_total_ms": 153.196,
+     "publish_hold_ms": 406.088
+    }
+   }
+  },
+  {
+   "run": "ab4-t9L0-09",
+   "ambient_load_1min": 1.94,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true,
+    "sync_linger_us": 0
+   },
+   "s1_bus_roundtrip_p50_us": 6245,
+   "s1_bus_roundtrip_p95_us": 8123,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 175.43331256296477,
+     "per_writer_publish_p50_ms": 9.961417,
+     "per_writer_publish_p95_ms": 13.273,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 215.627,
+     "publish_hold_ms": 53.715
+    },
+    "4": {
+     "msgs_per_s": 354.4828633129251,
+     "per_writer_publish_p50_ms": 8.738834,
+     "per_writer_publish_p95_ms": 12.845625,
+     "batch_per_sync": 2.7777777777777777,
+     "group_syncs": 36,
+     "group_sync_total_ms": 175.54,
+     "publish_hold_ms": 81.97
+    },
+    "8": {
+     "msgs_per_s": 589.9318548476919,
+     "per_writer_publish_p50_ms": 10.2875,
+     "per_writer_publish_p95_ms": 17.503875,
+     "batch_per_sync": 5.882352941176471,
+     "group_syncs": 34,
+     "group_sync_total_ms": 142.968,
+     "publish_hold_ms": 177.134
+    },
+    "16": {
+     "msgs_per_s": 709.3080500478893,
+     "per_writer_publish_p50_ms": 18.70475,
+     "per_writer_publish_p95_ms": 28.567166,
+     "batch_per_sync": 12.5,
+     "group_syncs": 32,
+     "group_sync_total_ms": 145.328,
+     "publish_hold_ms": 398.037
+    }
+   }
+  },
+  {
+   "run": "ab4-t9L0-10",
+   "ambient_load_1min": 1.89,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true,
+    "sync_linger_us": 0
+   },
+   "s1_bus_roundtrip_p50_us": 6090,
+   "s1_bus_roundtrip_p95_us": 8176,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 140.02348440274767,
+     "per_writer_publish_p50_ms": 12.947917,
+     "per_writer_publish_p95_ms": 15.114708,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 223.507,
+     "publish_hold_ms": 114.976
+    },
+    "4": {
+     "msgs_per_s": 351.1022778771452,
+     "per_writer_publish_p50_ms": 8.978834,
+     "per_writer_publish_p95_ms": 13.966084,
+     "batch_per_sync": 2.7777777777777777,
+     "group_syncs": 36,
+     "group_sync_total_ms": 142.314,
+     "publish_hold_ms": 116.322
+    },
+    "8": {
+     "msgs_per_s": 584.7936818212255,
+     "per_writer_publish_p50_ms": 10.567875,
+     "per_writer_publish_p95_ms": 17.557667,
+     "batch_per_sync": 6.0606060606060606,
+     "group_syncs": 33,
+     "group_sync_total_ms": 129.379,
+     "publish_hold_ms": 191.497
+    },
+    "16": {
+     "msgs_per_s": 688.3179960309864,
+     "per_writer_publish_p50_ms": 18.346917,
+     "per_writer_publish_p95_ms": 31.668417,
+     "batch_per_sync": 11.764705882352942,
+     "group_syncs": 34,
+     "group_sync_total_ms": 154.473,
+     "publish_hold_ms": 406.169
+    }
+   }
+  },
+  {
+   "run": "ab4-t9L0-11",
+   "ambient_load_1min": 2.31,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true,
+    "sync_linger_us": 0
+   },
+   "s1_bus_roundtrip_p50_us": 6007,
+   "s1_bus_roundtrip_p95_us": 7904,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 176.10703080904452,
+     "per_writer_publish_p50_ms": 10.039167,
+     "per_writer_publish_p95_ms": 11.934459,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 217.114,
+     "publish_hold_ms": 52.198
+    },
+    "4": {
+     "msgs_per_s": 348.52682711538296,
+     "per_writer_publish_p50_ms": 8.963708,
+     "per_writer_publish_p95_ms": 14.171458,
+     "batch_per_sync": 2.7777777777777777,
+     "group_syncs": 36,
+     "group_sync_total_ms": 147.838,
+     "publish_hold_ms": 117.216
+    },
+    "8": {
+     "msgs_per_s": 576.0470981637511,
+     "per_writer_publish_p50_ms": 10.188333,
+     "per_writer_publish_p95_ms": 17.13775,
+     "batch_per_sync": 5.714285714285714,
+     "group_syncs": 35,
+     "group_sync_total_ms": 142.92,
+     "publish_hold_ms": 186.207
+    },
+    "16": {
+     "msgs_per_s": 726.1872423879124,
+     "per_writer_publish_p50_ms": 17.329083,
+     "per_writer_publish_p95_ms": 28.2835,
+     "batch_per_sync": 12.903225806451612,
+     "group_syncs": 31,
+     "group_sync_total_ms": 131.652,
+     "publish_hold_ms": 389.856
+    }
+   }
+  },
+  {
+   "run": "ab4-t9L0-12",
+   "ambient_load_1min": 1.91,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true,
+    "sync_linger_us": 0
+   },
+   "s1_bus_roundtrip_p50_us": 6372,
+   "s1_bus_roundtrip_p95_us": 7962,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 140.74925546599593,
+     "per_writer_publish_p50_ms": 12.693791,
+     "per_writer_publish_p95_ms": 14.849291,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 219.636,
+     "publish_hold_ms": 118.002
+    },
+    "4": {
+     "msgs_per_s": 341.31144047073514,
+     "per_writer_publish_p50_ms": 9.050125,
+     "per_writer_publish_p95_ms": 13.388625,
+     "batch_per_sync": 2.7777777777777777,
+     "group_syncs": 36,
+     "group_sync_total_ms": 146.417,
+     "publish_hold_ms": 120.585
+    },
+    "8": {
+     "msgs_per_s": 552.4131304458008,
+     "per_writer_publish_p50_ms": 11.412042,
+     "per_writer_publish_p95_ms": 17.283666,
+     "batch_per_sync": 5.882352941176471,
+     "group_syncs": 34,
+     "group_sync_total_ms": 142.994,
+     "publish_hold_ms": 197.892
+    },
+    "16": {
+     "msgs_per_s": 687.4010693455061,
+     "per_writer_publish_p50_ms": 18.647458,
+     "per_writer_publish_p95_ms": 29.204584,
+     "batch_per_sync": 12.121212121212121,
+     "group_syncs": 33,
+     "group_sync_total_ms": 153.038,
+     "publish_hold_ms": 408.434
+    }
+   }
+  },
+  {
+   "run": "attr-t2",
+   "ambient_load_1min": 3.3,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": false
+   },
+   "s1_bus_roundtrip_p50_us": 5032,
+   "s1_bus_roundtrip_p95_us": 5862,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 197.6305418207709,
+     "per_writer_publish_p50_ms": 8.934708,
+     "per_writer_publish_p95_ms": 12.717417,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 212.72439336337075,
+     "per_writer_publish_p50_ms": 16.999,
+     "per_writer_publish_p95_ms": 22.485625,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 214.36602490920131,
+     "per_writer_publish_p50_ms": 19.162875,
+     "per_writer_publish_p95_ms": 102.574458,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 213.32256765441903,
+     "per_writer_publish_p50_ms": 32.557667,
+     "per_writer_publish_p95_ms": 189.4855,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "attr-t3",
+   "ambient_load_1min": 3.14,
+   "labels": {
+    "group_commit": true,
+    "head_registry": false,
+    "publish_rebase": true
+   },
+   "s1_bus_roundtrip_p50_us": 5759,
+   "s1_bus_roundtrip_p95_us": 6661,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 190.19874159415235,
+     "per_writer_publish_p50_ms": 9.635375,
+     "per_writer_publish_p95_ms": 13.637667,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 201.14510217046788,
+     "per_writer_publish_p50_ms": 17.151833,
+     "per_writer_publish_p95_ms": 24.398625,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 197.02517442274194,
+     "per_writer_publish_p50_ms": 38.75575,
+     "per_writer_publish_p95_ms": 44.751875,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 190.370538634659,
+     "per_writer_publish_p50_ms": 79.4615,
+     "per_writer_publish_p95_ms": 86.869958,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "diag-B0",
+   "ambient_load_1min": 2.49,
+   "labels": {
+    "group_commit": true,
+    "head_registry": false,
+    "publish_rebase": false,
+    "sync_linger_us": 0
+   },
+   "s1_bus_roundtrip_p50_us": 6740,
+   "s1_bus_roundtrip_p95_us": 8793,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 140.4424689419766,
+     "per_writer_publish_p50_ms": 12.649834,
+     "per_writer_publish_p95_ms": 14.691792,
+     "batch_per_sync": null,
+     "group_syncs": 215,
+     "group_sync_total_ms": 898.94,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 152.2027736672459,
+     "per_writer_publish_p50_ms": 12.152667,
+     "per_writer_publish_p95_ms": 25.830792,
+     "batch_per_sync": null,
+     "group_syncs": 318,
+     "group_sync_total_ms": 1326.889,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 187.9765352612969,
+     "per_writer_publish_p50_ms": 22.414459,
+     "per_writer_publish_p95_ms": 114.956,
+     "batch_per_sync": null,
+     "group_syncs": 521,
+     "group_sync_total_ms": 2191.379,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 209.6472775542069,
+     "per_writer_publish_p50_ms": 29.978792,
+     "per_writer_publish_p95_ms": 193.104125,
+     "batch_per_sync": null,
+     "group_syncs": 917,
+     "group_sync_total_ms": 3831.792,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "diag-T5",
+   "ambient_load_1min": 2.76,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true,
+    "sync_linger_us": 300
+   },
+   "s1_bus_roundtrip_p50_us": 7257,
+   "s1_bus_roundtrip_p95_us": 9122,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 142.84535811509835,
+     "per_writer_publish_p50_ms": 13.027,
+     "per_writer_publish_p95_ms": 14.201667,
+     "batch_per_sync": null,
+     "group_syncs": 215,
+     "group_sync_total_ms": 751.032,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 149.2537776787847,
+     "per_writer_publish_p50_ms": 25.119333,
+     "per_writer_publish_p95_ms": 26.972167,
+     "batch_per_sync": null,
+     "group_syncs": 318,
+     "group_sync_total_ms": 1194.444,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 146.6356915777949,
+     "per_writer_publish_p50_ms": 51.866375,
+     "per_writer_publish_p95_ms": 64.4215,
+     "batch_per_sync": null,
+     "group_syncs": 521,
+     "group_sync_total_ms": 2021.83,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 147.49781933692722,
+     "per_writer_publish_p50_ms": 107.163083,
+     "per_writer_publish_p95_ms": 114.635791,
+     "batch_per_sync": null,
+     "group_syncs": 924,
+     "group_sync_total_ms": 3700.278,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "diag2-B0",
+   "ambient_load_1min": 1.64,
+   "labels": {
+    "group_commit": true,
+    "head_registry": false,
+    "publish_rebase": false,
+    "sync_linger_us": 0
+   },
+   "s1_bus_roundtrip_p50_us": 6902,
+   "s1_bus_roundtrip_p95_us": 8256,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 144.4833024259469,
+     "per_writer_publish_p50_ms": 12.775875,
+     "per_writer_publish_p95_ms": 16.216833,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 224.969,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 165.85256112659505,
+     "per_writer_publish_p50_ms": 15.42375,
+     "per_writer_publish_p95_ms": 26.469542,
+     "batch_per_sync": 0.970873786407767,
+     "group_syncs": 103,
+     "group_sync_total_ms": 425.028,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 187.0182598981013,
+     "per_writer_publish_p50_ms": 19.65475,
+     "per_writer_publish_p95_ms": 107.919708,
+     "batch_per_sync": 0.9803921568627451,
+     "group_syncs": 204,
+     "group_sync_total_ms": 854.181,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 206.66194591194676,
+     "per_writer_publish_p50_ms": 27.242708,
+     "per_writer_publish_p95_ms": 222.740333,
+     "batch_per_sync": 1.0050251256281406,
+     "group_syncs": 398,
+     "group_sync_total_ms": 1643.774,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "diag2-B0L4",
+   "ambient_load_1min": 2.39,
+   "labels": {
+    "group_commit": true,
+    "head_registry": false,
+    "publish_rebase": false,
+    "sync_linger_us": 4000
+   },
+   "s1_bus_roundtrip_p50_us": 6518,
+   "s1_bus_roundtrip_p95_us": 8330,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 159.70554539208985,
+     "per_writer_publish_p50_ms": 11.651667,
+     "per_writer_publish_p95_ms": 13.935917,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 227.307,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 165.83272374882412,
+     "per_writer_publish_p50_ms": 16.730416,
+     "per_writer_publish_p95_ms": 29.992292,
+     "batch_per_sync": 0.9900990099009901,
+     "group_syncs": 101,
+     "group_sync_total_ms": 437.43,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 202.8312195784863,
+     "per_writer_publish_p50_ms": 19.806542,
+     "per_writer_publish_p95_ms": 141.912583,
+     "batch_per_sync": 1.0204081632653061,
+     "group_syncs": 196,
+     "group_sync_total_ms": 774.297,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 214.02486674025255,
+     "per_writer_publish_p50_ms": 30.052792,
+     "per_writer_publish_p95_ms": 204.531167,
+     "batch_per_sync": 1.0389610389610389,
+     "group_syncs": 385,
+     "group_sync_total_ms": 1617.285,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "diag2-T5",
+   "ambient_load_1min": 1.93,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true,
+    "sync_linger_us": 300
+   },
+   "s1_bus_roundtrip_p50_us": 6403,
+   "s1_bus_roundtrip_p95_us": 8287,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 148.88344887294426,
+     "per_writer_publish_p50_ms": 12.305917,
+     "per_writer_publish_p95_ms": 14.287083,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 225.388,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 150.621492519666,
+     "per_writer_publish_p50_ms": 24.534,
+     "per_writer_publish_p95_ms": 29.274459,
+     "batch_per_sync": 0.970873786407767,
+     "group_syncs": 103,
+     "group_sync_total_ms": 437.73,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 148.6893774821833,
+     "per_writer_publish_p50_ms": 51.687917,
+     "per_writer_publish_p95_ms": 55.489708,
+     "batch_per_sync": 0.9852216748768473,
+     "group_syncs": 203,
+     "group_sync_total_ms": 838.164,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 145.45972911034647,
+     "per_writer_publish_p50_ms": 106.175583,
+     "per_writer_publish_p95_ms": 114.19775,
+     "batch_per_sync": 0.9925558312655087,
+     "group_syncs": 403,
+     "group_sync_total_ms": 1613.82,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "diag3-B0",
+   "ambient_load_1min": 1.55,
+   "labels": {
+    "group_commit": true,
+    "head_registry": false,
+    "publish_rebase": false,
+    "sync_linger_us": 0
+   },
+   "s1_bus_roundtrip_p50_us": 6419,
+   "s1_bus_roundtrip_p95_us": 8541,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 146.1423711672793,
+     "per_writer_publish_p50_ms": 12.746584,
+     "per_writer_publish_p95_ms": 14.972959,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 229.499,
+     "publish_hold_ms": 0.0
+    },
+    "4": {
+     "msgs_per_s": 159.76521976924988,
+     "per_writer_publish_p50_ms": 12.366708,
+     "per_writer_publish_p95_ms": 31.228834,
+     "batch_per_sync": 0.970873786407767,
+     "group_syncs": 103,
+     "group_sync_total_ms": 425.174,
+     "publish_hold_ms": 0.0
+    },
+    "8": {
+     "msgs_per_s": 184.82652042324918,
+     "per_writer_publish_p50_ms": 19.040792,
+     "per_writer_publish_p95_ms": 95.928541,
+     "batch_per_sync": 0.9852216748768473,
+     "group_syncs": 203,
+     "group_sync_total_ms": 832.717,
+     "publish_hold_ms": 0.0
+    },
+    "16": {
+     "msgs_per_s": 205.24488326571296,
+     "per_writer_publish_p50_ms": 28.717541,
+     "per_writer_publish_p95_ms": 178.8695,
+     "batch_per_sync": 1.0050251256281406,
+     "group_syncs": 398,
+     "group_sync_total_ms": 1637.347,
+     "publish_hold_ms": 0.0
+    }
+   }
+  },
+  {
+   "run": "diag3-T5",
+   "ambient_load_1min": 1.87,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true,
+    "sync_linger_us": 300
+   },
+   "s1_bus_roundtrip_p50_us": 6530,
+   "s1_bus_roundtrip_p95_us": 8103,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 146.610547120536,
+     "per_writer_publish_p50_ms": 12.4645,
+     "per_writer_publish_p95_ms": 13.835292,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 227.084,
+     "publish_hold_ms": 312.934
+    },
+    "4": {
+     "msgs_per_s": 152.45085699365046,
+     "per_writer_publish_p50_ms": 24.522875,
+     "per_writer_publish_p95_ms": 27.611417,
+     "batch_per_sync": 0.970873786407767,
+     "group_syncs": 103,
+     "group_sync_total_ms": 440.315,
+     "publish_hold_ms": 629.241
+    },
+    "8": {
+     "msgs_per_s": 151.73623235520998,
+     "per_writer_publish_p50_ms": 50.649375,
+     "per_writer_publish_p95_ms": 54.235083,
+     "batch_per_sync": 0.9803921568627451,
+     "group_syncs": 204,
+     "group_sync_total_ms": 839.343,
+     "publish_hold_ms": 1287.41
+    },
+    "16": {
+     "msgs_per_s": 162.61956540022786,
+     "per_writer_publish_p50_ms": 101.545125,
+     "per_writer_publish_p95_ms": 109.34775,
+     "batch_per_sync": 0.9925558312655087,
+     "group_syncs": 403,
+     "group_sync_total_ms": 1631.731,
+     "publish_hold_ms": 2420.033
+    }
+   }
+  },
+  {
+   "run": "diag3-T7",
+   "ambient_load_1min": 1.88,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true,
+    "sync_linger_us": 0
+   },
+   "s1_bus_roundtrip_p50_us": 6252,
+   "s1_bus_roundtrip_p95_us": 8249,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 145.76467968758254,
+     "per_writer_publish_p50_ms": 12.353458,
+     "per_writer_publish_p95_ms": 14.25125,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 225.838,
+     "publish_hold_ms": 315.078
+    },
+    "4": {
+     "msgs_per_s": 149.04183789499675,
+     "per_writer_publish_p50_ms": 25.000958,
+     "per_writer_publish_p95_ms": 28.857917,
+     "batch_per_sync": 0.970873786407767,
+     "group_syncs": 103,
+     "group_sync_total_ms": 444.329,
+     "publish_hold_ms": 642.699
+    },
+    "8": {
+     "msgs_per_s": 151.51342495080445,
+     "per_writer_publish_p50_ms": 49.874375,
+     "per_writer_publish_p95_ms": 57.981833,
+     "batch_per_sync": 0.975609756097561,
+     "group_syncs": 205,
+     "group_sync_total_ms": 841.896,
+     "publish_hold_ms": 1280.821
+    },
+    "16": {
+     "msgs_per_s": 174.89657054059657,
+     "per_writer_publish_p50_ms": 87.887,
+     "per_writer_publish_p95_ms": 99.879125,
+     "batch_per_sync": 0.9876543209876543,
+     "group_syncs": 405,
+     "group_sync_total_ms": 1875.242,
+     "publish_hold_ms": 2253.11
+    }
+   }
+  },
+  {
+   "run": "diag3-T7L",
+   "ambient_load_1min": 2.7,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true,
+    "sync_linger_us": 300
+   },
+   "s1_bus_roundtrip_p50_us": 6006,
+   "s1_bus_roundtrip_p95_us": 7892,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 143.63023258402637,
+     "per_writer_publish_p50_ms": 12.628084,
+     "per_writer_publish_p95_ms": 13.766958,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 226.961,
+     "publish_hold_ms": 316.827
+    },
+    "4": {
+     "msgs_per_s": 150.84894952834298,
+     "per_writer_publish_p50_ms": 24.548,
+     "per_writer_publish_p95_ms": 28.65425,
+     "batch_per_sync": 0.970873786407767,
+     "group_syncs": 103,
+     "group_sync_total_ms": 445.275,
+     "publish_hold_ms": 637.172
+    },
+    "8": {
+     "msgs_per_s": 152.2046269445568,
+     "per_writer_publish_p50_ms": 50.72,
+     "per_writer_publish_p95_ms": 54.934833,
+     "batch_per_sync": 0.9900990099009901,
+     "group_syncs": 202,
+     "group_sync_total_ms": 824.751,
+     "publish_hold_ms": 1285.707
+    },
+    "16": {
+     "msgs_per_s": 149.48085998020406,
+     "per_writer_publish_p50_ms": 103.652083,
+     "per_writer_publish_p95_ms": 111.107125,
+     "batch_per_sync": 0.9925558312655087,
+     "group_syncs": 403,
+     "group_sync_total_ms": 1614.908,
+     "publish_hold_ms": 2639.966
+    }
+   }
+  },
+  {
+   "run": "diag3-T8",
+   "ambient_load_1min": 2.59,
+   "labels": {
+    "group_commit": true,
+    "head_registry": false,
+    "publish_rebase": true,
+    "sync_linger_us": 0
+   },
+   "s1_bus_roundtrip_p50_us": 6120,
+   "s1_bus_roundtrip_p95_us": 7971,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 146.63831659212553,
+     "per_writer_publish_p50_ms": 12.433625,
+     "per_writer_publish_p95_ms": 14.068667,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 227.313,
+     "publish_hold_ms": 309.26
+    },
+    "4": {
+     "msgs_per_s": 155.26959791787073,
+     "per_writer_publish_p50_ms": 24.190833,
+     "per_writer_publish_p95_ms": 26.962084,
+     "batch_per_sync": 0.970873786407767,
+     "group_syncs": 103,
+     "group_sync_total_ms": 430.146,
+     "publish_hold_ms": 617.403
+    },
+    "8": {
+     "msgs_per_s": 155.55194545415483,
+     "per_writer_publish_p50_ms": 49.448,
+     "per_writer_publish_p95_ms": 53.672417,
+     "batch_per_sync": 0.9803921568627451,
+     "group_syncs": 204,
+     "group_sync_total_ms": 824.577,
+     "publish_hold_ms": 1259.491
+    },
+    "16": {
+     "msgs_per_s": 183.9672996873828,
+     "per_writer_publish_p50_ms": 86.948667,
+     "per_writer_publish_p95_ms": 92.956833,
+     "batch_per_sync": 0.9900990099009901,
+     "group_syncs": 404,
+     "group_sync_total_ms": 1851.139,
+     "publish_hold_ms": 2149.734
+    }
+   }
+  },
+  {
+   "run": "diag4-T9",
+   "ambient_load_1min": 1.81,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true,
+    "sync_linger_us": 300
+   },
+   "s1_bus_roundtrip_p50_us": 6265,
+   "s1_bus_roundtrip_p95_us": 8018,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 144.48198060614905,
+     "per_writer_publish_p50_ms": 12.626916,
+     "per_writer_publish_p95_ms": 13.89575,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 213.462,
+     "publish_hold_ms": 114.736
+    },
+    "4": {
+     "msgs_per_s": 343.742179972825,
+     "per_writer_publish_p50_ms": 9.192791,
+     "per_writer_publish_p95_ms": 13.326292,
+     "batch_per_sync": 3.225806451612903,
+     "group_syncs": 31,
+     "group_sync_total_ms": 134.043,
+     "publish_hold_ms": 125.424
+    },
+    "8": {
+     "msgs_per_s": 554.0349097895289,
+     "per_writer_publish_p50_ms": 11.877042,
+     "per_writer_publish_p95_ms": 15.790209,
+     "batch_per_sync": 6.896551724137931,
+     "group_syncs": 29,
+     "group_sync_total_ms": 130.725,
+     "publish_hold_ms": 200.06
+    },
+    "16": {
+     "msgs_per_s": 672.292730453662,
+     "per_writer_publish_p50_ms": 20.25675,
+     "per_writer_publish_p95_ms": 28.615208,
+     "batch_per_sync": 14.814814814814815,
+     "group_syncs": 27,
+     "group_sync_total_ms": 139.787,
+     "publish_hold_ms": 374.947
+    }
+   }
+  },
+  {
+   "run": "diag4-T9L0",
+   "ambient_load_1min": 2.08,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true,
+    "sync_linger_us": 0
+   },
+   "s1_bus_roundtrip_p50_us": 6329,
+   "s1_bus_roundtrip_p95_us": 8445,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 136.22473382306833,
+     "per_writer_publish_p50_ms": 13.202708,
+     "per_writer_publish_p95_ms": 14.609541,
+     "batch_per_sync": 0.9615384615384616,
+     "group_syncs": 52,
+     "group_sync_total_ms": 223.647,
+     "publish_hold_ms": 123.593
+    },
+    "4": {
+     "msgs_per_s": 362.3953243755249,
+     "per_writer_publish_p50_ms": 8.176791,
+     "per_writer_publish_p95_ms": 13.120458,
+     "batch_per_sync": 2.7777777777777777,
+     "group_syncs": 36,
+     "group_sync_total_ms": 143.087,
+     "publish_hold_ms": 107.265
+    },
+    "8": {
+     "msgs_per_s": 564.8264234883317,
+     "per_writer_publish_p50_ms": 11.28525,
+     "per_writer_publish_p95_ms": 17.860125,
+     "batch_per_sync": 6.0606060606060606,
+     "group_syncs": 33,
+     "group_sync_total_ms": 136.743,
+     "publish_hold_ms": 199.702
+    },
+    "16": {
+     "msgs_per_s": 664.5607478659629,
+     "per_writer_publish_p50_ms": 19.817458,
+     "per_writer_publish_p95_ms": 33.714,
+     "batch_per_sync": 12.5,
+     "group_syncs": 32,
+     "group_sync_total_ms": 144.577,
+     "publish_hold_ms": 433.324
+    }
+   }
+  },
+  {
+   "run": "sweep-t5-L1000-1",
+   "ambient_load_1min": 3.64,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true,
+    "sync_linger_us": 1000
+   },
+   "s1_bus_roundtrip_p50_us": 5299,
+   "s1_bus_roundtrip_p95_us": 8225,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 176.5944380698758,
+     "per_writer_publish_p50_ms": 10.235625,
+     "per_writer_publish_p95_ms": 11.953333,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 160.76291649652592,
+     "per_writer_publish_p50_ms": 23.84,
+     "per_writer_publish_p95_ms": 26.701125,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 155.78136790081592,
+     "per_writer_publish_p50_ms": 48.667,
+     "per_writer_publish_p95_ms": 55.934834,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 141.7437352869294,
+     "per_writer_publish_p50_ms": 108.59575,
+     "per_writer_publish_p95_ms": 116.643834,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "sweep-t5-L1000-2",
+   "ambient_load_1min": 3.26,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true,
+    "sync_linger_us": 1000
+   },
+   "s1_bus_roundtrip_p50_us": 6320,
+   "s1_bus_roundtrip_p95_us": 8158,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 173.5759288373407,
+     "per_writer_publish_p50_ms": 10.36225,
+     "per_writer_publish_p95_ms": 12.772542,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 176.0577715971719,
+     "per_writer_publish_p50_ms": 21.330333,
+     "per_writer_publish_p95_ms": 25.662417,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 168.90033260706443,
+     "per_writer_publish_p50_ms": 46.102833,
+     "per_writer_publish_p95_ms": 54.816208,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 143.52980858156766,
+     "per_writer_publish_p50_ms": 108.2915,
+     "per_writer_publish_p95_ms": 115.366375,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "sweep-t5-L150-1",
+   "ambient_load_1min": 3.38,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true,
+    "sync_linger_us": 150
+   },
+   "s1_bus_roundtrip_p50_us": 6147,
+   "s1_bus_roundtrip_p95_us": 8055,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 157.24809543072416,
+     "per_writer_publish_p50_ms": 11.01425,
+     "per_writer_publish_p95_ms": 14.545417,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 157.94007204351098,
+     "per_writer_publish_p50_ms": 24.14025,
+     "per_writer_publish_p95_ms": 27.484166,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 180.5297465967313,
+     "per_writer_publish_p50_ms": 43.363166,
+     "per_writer_publish_p95_ms": 53.444375,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 153.23479856926585,
+     "per_writer_publish_p50_ms": 99.934917,
+     "per_writer_publish_p95_ms": 118.594958,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "sweep-t5-L150-2",
+   "ambient_load_1min": 3.83,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true,
+    "sync_linger_us": 150
+   },
+   "s1_bus_roundtrip_p50_us": 4985,
+   "s1_bus_roundtrip_p95_us": 7000,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 212.74581449203214,
+     "per_writer_publish_p50_ms": 8.72125,
+     "per_writer_publish_p95_ms": 11.132917,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 233.6463381174851,
+     "per_writer_publish_p50_ms": 15.892125,
+     "per_writer_publish_p95_ms": 20.182041,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 222.71319147315197,
+     "per_writer_publish_p50_ms": 33.144333,
+     "per_writer_publish_p95_ms": 46.011875,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 202.21770897573,
+     "per_writer_publish_p50_ms": 72.989583,
+     "per_writer_publish_p95_ms": 107.964125,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "sweep-t5-L600-1",
+   "ambient_load_1min": 3.71,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true,
+    "sync_linger_us": 600
+   },
+   "s1_bus_roundtrip_p50_us": 6002,
+   "s1_bus_roundtrip_p95_us": 7914,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 150.64587551116557,
+     "per_writer_publish_p50_ms": 12.492083,
+     "per_writer_publish_p95_ms": 13.792458,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 166.366133179001,
+     "per_writer_publish_p50_ms": 22.922,
+     "per_writer_publish_p95_ms": 25.93575,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 155.50992051278362,
+     "per_writer_publish_p50_ms": 46.832084,
+     "per_writer_publish_p95_ms": 57.408917,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 181.82302360000662,
+     "per_writer_publish_p50_ms": 84.067208,
+     "per_writer_publish_p95_ms": 108.063916,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    }
+   }
+  },
+  {
+   "run": "sweep-t5-L600-2",
+   "ambient_load_1min": 3.9,
+   "labels": {
+    "group_commit": true,
+    "head_registry": true,
+    "publish_rebase": true,
+    "sync_linger_us": 600
+   },
+   "s1_bus_roundtrip_p50_us": 6588,
+   "s1_bus_roundtrip_p95_us": 8696,
+   "sweep": {
+    "2": {
+     "msgs_per_s": 157.58501990749494,
+     "per_writer_publish_p50_ms": 11.436875,
+     "per_writer_publish_p95_ms": 13.55075,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "4": {
+     "msgs_per_s": 162.40291350826834,
+     "per_writer_publish_p50_ms": 22.88575,
+     "per_writer_publish_p95_ms": 26.878458,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "8": {
+     "msgs_per_s": 157.8424566374552,
+     "per_writer_publish_p50_ms": 47.675375,
+     "per_writer_publish_p95_ms": 54.857875,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    },
+    "16": {
+     "msgs_per_s": 163.1298113001862,
+     "per_writer_publish_p50_ms": 92.114625,
+     "per_writer_publish_p95_ms": 114.300125,
+     "batch_per_sync": null,
+     "group_syncs": null,
+     "group_sync_total_ms": null,
+     "publish_hold_ms": null
+    }
+   }
+  }
+ ]
+}

@@ -91,6 +91,19 @@ pub struct ViewStats {
     pub pack_hits: u64,
     pub commits: u64,
     pub journal_ops: u64,
+    /// Publish-path phase accounting (the publish-path pass attribution):
+    /// cumulative per-session time blocked in the group sync before a
+    /// swarm publish, inside the publish call (lock wait + merge + head
+    /// move), and in the post-publish adoption (reference transfer, base
+    /// manifest load), plus the optimistic loop's CAS attempts.
+    #[serde(default)]
+    pub swarm_sync_wait_us: u64,
+    #[serde(default)]
+    pub swarm_publish_us: u64,
+    #[serde(default)]
+    pub swarm_adopt_us: u64,
+    #[serde(default)]
+    pub swarm_cas_attempts: u64,
 }
 
 /// Store-wide accounting — hit rate per GB of RAM is a first-class output.
@@ -113,6 +126,20 @@ pub struct StoreStats {
     pub chunks: u64,
     /// Sessions currently open.
     pub sessions_open: u64,
+    /// Diagnostic (the publish-path pass attribution): batched fdatasyncs
+    /// run and their total wall time. The aggregate publish ceiling
+    /// decomposes against these two numbers.
+    #[serde(default)]
+    pub group_syncs: u64,
+    #[serde(default)]
+    pub group_sync_total_us: u64,
+    /// Diagnostic (the publish-path pass attribution): publish-lock
+    /// acquisitions, their total held time, and the fast/rebase split of
+    /// the speculative publish.
+    #[serde(default)]
+    pub publish_lock_holds: u64,
+    #[serde(default)]
+    pub publish_lock_hold_us: u64,
 }
 
 /// Store configuration. `ram_budget_bytes` defaults to 256 MiB (§6).
