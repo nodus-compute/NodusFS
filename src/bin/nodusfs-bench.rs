@@ -1223,10 +1223,10 @@ fn gc_lane(work: &Path) -> Value {
     let mut report_ms = Vec::new();
     for _ in 0..3 {
         report_ms.push(time_ns(|| {
-            let _ = store.gc(nodusfs::gc::GcMode::Report).unwrap();
+            let _ = store.gc(nodusfs::gc_floating::GcMode::Report).unwrap();
         }));
     }
-    let reap = store.gc(nodusfs::gc::GcMode::Reap).unwrap();
+    let reap = store.gc(nodusfs::gc_floating::GcMode::Reap).unwrap();
 
     // Same-window A/B: a writer loop (open, write unique 4 KiB, drop)
     // alone, then the same loop while a reaper runs, interleaved twice.
@@ -1257,7 +1257,7 @@ fn gc_lane(work: &Path) -> Value {
         let reaper_store = store.clone();
         let reaper = std::thread::spawn(move || {
             while !stop2.load(std::sync::atomic::Ordering::Relaxed) {
-                let _ = reaper_store.gc(nodusfs::gc::GcMode::Reap);
+                let _ = reaper_store.gc(nodusfs::gc_floating::GcMode::Reap);
             }
         });
         together.push(write_window(&store, 1.5));
