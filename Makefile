@@ -3,6 +3,8 @@
 
 verify:
 	cargo clippy --all-targets -- -D warnings
+	# The E4 crash test spawns target/debug/nodusfs-eval, which cargo test does not build.
+	cargo build --bins
 	cargo test
 
 bench:
