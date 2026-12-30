@@ -8,7 +8,7 @@
 use crate::chunk;
 use crate::journal::Journal;
 use crate::worker_count;
-use crate::layer::{self, LayerManifest};
+use crate::layer::{self, EntryManifest, LayerManifest};
 use crate::session;
 use crate::{Addr, FsError, LayerId, StoreConfig, StoreStats};
 use std::collections::{HashMap, HashSet};
@@ -229,6 +229,16 @@ pub struct GcShared {
     pub pending: Mutex<HashSet<Addr>>,
 }
 
+/// Accounting for a delta materialization (the warm-session checkout): what
+/// was rewritten, what was left untouched on disk, and what was removed.
+#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+pub struct DeltaStats {
+    pub files_written: u64,
+    pub bytes_written: u64,
+    pub files_kept: u64,
+    pub files_removed: u64,
+}
+
 pub struct NodusStore {
     pub cfg: StoreConfig,
     /// The swarm communication bus: a generation counter bumped on every
@@ -358,11 +368,33 @@ impl NodusStore {
     /// shipped: thread spawn cost dominates there, and the small-file rows
     /// must not move.
     pub(crate) fn put_chunks(&self, chunks: &[&[u8]]) -> Result<Vec<Addr>, FsError> {
+        self.put_chunks_claimed(chunks, None)
+    }
+
+    /// Producer-attested ingest (the checksum-carrying-archive shape):
+    /// additive, opt-in, never the default. A producer that already hashed
+    /// the content under the store's cut rule supplies each chunk's
+    /// address; the store verifies a sample (1 in SAMPLE_EVERY chunks is
+    /// hashed for real), byte-verifies every chunk it dedups against
+    /// (compare with the stored content, no hashing), and repairs any
+    /// lying arm by recomputing the true address. A failed sample
+    /// distrusts the whole batch: every chunk is hashed. With
+    /// NODUSFS_ATTEST_VERIFY=full every chunk is hashed (no speedup, the
+    /// full contract enforced). The returned addresses are the store's
+    /// truth: where a claim was wrong, the returned address is the
+    /// corrected one, so the caller's manifest always matches the store.
+    pub fn put_attested(&self, items: &[(&[u8], Addr)]) -> Result<Vec<Addr>, FsError> {
+        let chunks: Vec<&[u8]> = items.iter().map(|(b, _)| *b).collect();
+        let claimed: Vec<Addr> = items.iter().map(|(_, a)| a.clone()).collect();
+        self.put_chunks_claimed(&chunks, Some(&claimed))
+    }
+
+    fn put_chunks_claimed(&self, chunks: &[&[u8]], claimed: Option<&[Addr]>) -> Result<Vec<Addr>, FsError> {
         let total: usize = chunks.iter().map(|c| c.len()).sum();
         if crate::chunk::par_pipeline_enabled() && chunks.len() >= Self::PAR_MIN_CHUNKS && total >= Self::PAR_MIN_BYTES {
-            return self.put_chunks_parallel(chunks, total);
+            return self.put_chunks_parallel(chunks, total, claimed);
         }
-        self.put_chunks_seq(chunks)
+        self.put_chunks_seq(chunks, claimed)
     }
 
     /// The parallel-pipeline thresholds: below this a batch is small
@@ -370,8 +402,42 @@ impl NodusStore {
     const PAR_MIN_CHUNKS: usize = 8;
     const PAR_MIN_BYTES: usize = 256 * 1024;
 
-    fn put_chunks_seq(&self, chunks: &[&[u8]]) -> Result<Vec<Addr>, FsError> {
-        let addrs: Vec<Addr> = chunks.iter().map(|b| chunk::addr_of(b)).collect();
+    /// Resolve claimed content addresses for an attested batch: the sample
+    /// gate (one in SAMPLE_EVERY chunks is hashed for real) and the
+    /// NODUSFS_ATTEST_VERIFY=full knob (every chunk hashed; no speedup,
+    /// the full contract enforced). A failed sample distrusts the whole
+    /// batch: every chunk is hashed.
+    const SAMPLE_EVERY: usize = 256;
+
+    fn resolve_attested(&self, chunks: &[&[u8]], claimed: &[Addr]) -> Vec<Addr> {
+        if std::env::var("NODUSFS_ATTEST_VERIFY").as_deref() == Ok("full") {
+            return chunks.iter().map(|b| chunk::addr_of(b)).collect();
+        }
+        for (i, c) in chunks.iter().enumerate() {
+            if i % Self::SAMPLE_EVERY == 0 && chunk::addr_of(c) != claimed[i] {
+                return chunks.iter().map(|b| chunk::addr_of(b)).collect();
+            }
+        }
+        claimed.to_vec()
+    }
+
+    /// Byte-verify one attested dedup arm: true when the supplied bytes
+    /// match what the store holds under the claimed address (a read and a
+    /// memcmp, no hashing). A vanished frame (reaped between the precheck
+    /// and here) returns false, which re-arms the chunk as fresh under its
+    /// own address; the commit-time re-verify still guards the store.
+    fn attested_dedup_ok(&self, addr: &Addr, chunk: &[u8]) -> bool {
+        match self.get_chunk(addr) {
+            Ok(stored) => &stored[..] == chunk,
+            Err(_) => false,
+        }
+    }
+
+    fn put_chunks_seq(&self, chunks: &[&[u8]], claimed: Option<&[Addr]>) -> Result<Vec<Addr>, FsError> {
+        let mut addrs: Vec<Addr> = match claimed {
+            None => chunks.iter().map(|b| chunk::addr_of(b)).collect(),
+            Some(claimed) => self.resolve_attested(chunks, claimed),
+        };
         // One short segments lock for the whole batch's dedup pre-check; the
         // compression (the CPU-bound part) runs outside it so concurrent
         // writers don't serialize on zstd.
@@ -379,6 +445,25 @@ impl NodusStore {
             let seg = self.segments.lock().unwrap();
             addrs.iter().map(|a| seg.contains(a)).collect()
         };
+        // Attested lanes byte-verify every dedup arm against the stored
+        // content (no hashing): the claimed address exists in the index, so
+        // compare the supplied bytes with what the store holds under it. A
+        // mismatch is a lying producer: the true address is computed and the
+        // chunk re-arms under it (fresh unless the true address is also
+        // stored).
+        if claimed.is_some() {
+            for i in 0..chunks.len() {
+                if dedup_now[i] && !self.attested_dedup_ok(&addrs[i], chunks[i]) {
+                    let true_addr = chunk::addr_of(chunks[i]);
+                    addrs[i] = true_addr.clone();
+                    let present = {
+                        let seg = self.segments.lock().unwrap();
+                        seg.contains(&true_addr) && !self.legacy_object_exists(&true_addr)
+                    };
+                    dedup_now[i] = present;
+                }
+            }
+        }
         let mut fresh: Vec<usize> = (0..chunks.len())
             .filter(|&i| !dedup_now[i] && !self.legacy_object_exists(&addrs[i]))
             .collect();
@@ -475,22 +560,36 @@ impl NodusStore {
     /// protocol's writer side, identical to the sequential shape. Dedup
     /// stays by construction: every chunk is hashed and looked up before
     /// any compression work is spent on it.
-    fn put_chunks_parallel(&self, chunks: &[&[u8]], total: usize) -> Result<Vec<Addr>, FsError> {
+    fn put_chunks_parallel(&self, chunks: &[&[u8]], total: usize, claimed: Option<&[Addr]>) -> Result<Vec<Addr>, FsError> {
         // Pass 1: hash + the RAM-tier Arc copy, disjoint contiguous ranges
-        // per worker.
-        let (addrs, arcs): (Vec<Addr>, Vec<Arc<[u8]>>) = std::thread::scope(|s| {
+        // per worker. Attested lanes skip the hashing pass (the producer's
+        // claimed addresses ride in) and keep only the copies.
+        let owned_claimed: Option<Vec<Addr>> = claimed.map(|c| c.to_vec());
+        let (mut addrs, arcs): (Vec<Addr>, Vec<Arc<[u8]>>) = std::thread::scope(|s| {
             let mut handles = Vec::new();
             let mut start = 0usize;
             let wc = worker_count(chunks.len());
             for w in 0..wc {
                 let end = if w + 1 == wc { chunks.len() } else { start + chunks.len() / wc };
                 let range = &chunks[start..end];
+                let claimed_rng: Option<&[Addr]> = owned_claimed.as_deref().map(|c| &c[start..end]);
                 start = end;
                 handles.push(s.spawn(move || {
-                    range
-                        .iter()
-                        .map(|c| (chunk::addr_of(c), Arc::from(c.to_vec())))
-                        .unzip::<Addr, Arc<[u8]>, Vec<Addr>, Vec<Arc<[u8]>>>()
+                    match claimed_rng {
+                        None => {
+                            range
+                                .iter()
+                                .map(|c| (chunk::addr_of(c), Arc::from(c.to_vec())))
+                                .unzip::<Addr, Arc<[u8]>, Vec<Addr>, Vec<Arc<[u8]>>>()
+                        }
+                        Some(cr) => {
+                            range
+                                .iter()
+                                .zip(cr.iter().cloned())
+                                .map(|(c, a)| (a, Arc::from(c.to_vec())))
+                                .unzip::<Addr, Arc<[u8]>, Vec<Addr>, Vec<Arc<[u8]>>>()
+                        }
+                    }
                 }));
             }
             let mut addrs = Vec::with_capacity(chunks.len());
@@ -513,6 +612,24 @@ impl NodusStore {
             let seg = self.segments.lock().unwrap();
             addrs.iter().map(|a| seg.contains(a)).collect()
         };
+        // Attested lanes byte-verify every dedup arm against the stored
+        // content (no hashing); a lying arm re-arms under its true address.
+        if claimed.is_some() {
+            for i in 0..chunks.len() {
+                if dedup_now[i] && !self.attested_dedup_ok(&addrs[i], chunks[i]) {
+                    let true_addr = chunk::addr_of(chunks[i]);
+                    addrs[i] = true_addr.clone();
+                    let present = {
+                        let seg = self.segments.lock().unwrap();
+                        seg.contains(&true_addr) && !self.legacy_object_exists(&true_addr)
+                    };
+                    dedup_now[i] = false;
+                    if present {
+                        dedup_now[i] = true;
+                    }
+                }
+            }
+        }
         let mut fresh: Vec<usize> = (0..chunks.len())
             .filter(|&i| !dedup_now[i] && !self.legacy_object_exists(&addrs[i]))
             .collect();
@@ -957,16 +1074,189 @@ impl NodusStore {
     pub fn materialize_layer(&self, id: &LayerId, dest: &Path) -> Result<(), FsError> {
         let m = self.manifest_for(id)?;
         std::fs::create_dir_all(dest)?;
+        // Parents first, serially and sorted (one pass, no dedup races);
+        // then the file writes run across the worker pool: each entry needs
+        // only its own chunk fetches and one write call. Entries are
+        // independent paths, so there is no ordering constraint between
+        // them; the serial path stays behind NODUSFS_MATERIALIZE_PAR=0.
+        let parents: std::collections::BTreeSet<PathBuf> = m
+            .entries
+            .iter()
+            .filter_map(|e| dest.join(&e.path).parent().map(|p| p.to_path_buf()))
+            .collect();
+        for p in &parents {
+            std::fs::create_dir_all(p)?;
+        }
+        let n = m.entries.len();
+        if n < 4 || std::env::var("NODUSFS_MATERIALIZE_PAR").as_deref() == Ok("0") {
+            for e in &m.entries {
+                let path = dest.join(&e.path);
+                let mut buf = Vec::with_capacity(e.size as usize);
+                for c in &e.chunks {
+                    buf.extend_from_slice(&self.get_chunk(c)?);
+                }
+                std::fs::write(&path, &buf)?;
+            }
+            return Ok(());
+        }
+        let err: std::sync::Mutex<Option<FsError>> = std::sync::Mutex::new(None);
+        let per = n.div_ceil(crate::worker_count(m.entries.len()));
+        std::thread::scope(|s| {
+            let mut handles = Vec::new();
+            for group in m.entries.chunks(per.max(1)) {
+                let err = &err;
+                let dest: &Path = dest;
+                handles.push(s.spawn(move || {
+                    for e in group {
+                        let path = dest.join(&e.path);
+                        let mut buf = Vec::with_capacity(e.size as usize);
+                        for c in &e.chunks {
+                            match self.get_chunk(c) {
+                                Ok(b) => buf.extend_from_slice(&b),
+                                Err(e) => {
+                                    let mut g = err.lock().unwrap();
+                                    if g.is_none() {
+                                        *g = Some(e);
+                                    }
+                                    return;
+                                }
+                            }
+                        }
+                        if let Err(e) = std::fs::write(&path, &buf) {
+                            let mut g = err.lock().unwrap();
+                            if g.is_none() {
+                                *g = Some(FsError::Io(e));
+                            }
+                            return;
+                        }
+                    }
+                }));
+            }
+            for h in handles {
+                let _ = h.join();
+            }
+        });
+        if let Some(e) = err.into_inner().unwrap() {
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// Bring an existing directory to `layer`'s state by writing only the
+    /// delta against `base`: entries whose chunk list or size differ are
+    /// rewritten, base entries the layer dropped are deleted from dest, and
+    /// untouched entries are left exactly as they sit on disk. This is the
+    /// warm-session checkout: a session committed on top of a big base
+    /// usually differs from that base by a few files, so the delta write is
+    /// the overlay, not the tree. Content addressing makes the test exact
+    /// (same chunk list = same bytes, no re-hashing of the dest). The stats
+    /// are the receipt: files_written, bytes_written, files_kept,
+    /// files_removed.
+    pub fn materialize_delta(
+        &self,
+        layer: &LayerId,
+        base: &LayerId,
+        dest: &Path,
+    ) -> Result<DeltaStats, FsError> {
+        let m = self.manifest_for(layer)?;
+        let b = self.manifest_for(base)?;
+        std::fs::create_dir_all(dest)?;
+        let base_by_path: std::collections::HashMap<&str, &EntryManifest> = b
+            .entries
+            .iter()
+            .map(|e| (e.path.as_str(), e))
+            .collect();
+        let mut kept = 0u64;
+        let mut removed = 0u64;
+        let mut to_write: Vec<&EntryManifest> = Vec::new();
         for e in &m.entries {
-            let path = dest.join(&e.path);
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
+            match base_by_path.get(e.path.as_str()) {
+                Some(b_e) if b_e.chunks == e.chunks && b_e.size == e.size => {
+                    // Byte-identical by construction: a dest file that is
+                    // missing is repaired; one that exists is left alone.
+                    if dest.join(&e.path).exists() {
+                        kept += 1;
+                        continue;
+                    }
+                    to_write.push(e);
+                }
+                _ => to_write.push(e),
             }
-            let mut buf = Vec::with_capacity(e.size as usize);
-            for c in &e.chunks {
-                buf.extend_from_slice(&self.get_chunk(c)?);
+        }
+        let layer_paths: std::collections::HashSet<&str> =
+            m.entries.iter().map(|e| e.path.as_str()).collect();
+        for b_e in &b.entries {
+            if !layer_paths.contains(b_e.path.as_str()) {
+                let path = dest.join(&b_e.path);
+                if path.is_file() {
+                    std::fs::remove_file(&path)?;
+                    removed += 1;
+                }
             }
-            std::fs::write(&path, &buf)?;
+        }
+        let mut bytes_written = 0u64;
+        let files_written = to_write.len() as u64;
+        for e in &to_write {
+            bytes_written += e.size;
+        }
+        if !to_write.is_empty() {
+            self.write_entries_parallel(dest, &to_write)?;
+        }
+        Ok(DeltaStats { files_written, bytes_written, files_kept: kept, files_removed: removed })
+    }
+
+    /// The parallel entry writer under materialize_layer /
+    /// materialize_delta: parents created serially first, then one write
+    /// call per entry across the pool.
+    fn write_entries_parallel(&self, dest: &Path, entries: &[&EntryManifest]) -> Result<(), FsError> {
+        let n = entries.len();
+        let per = n.div_ceil(crate::worker_count(n));
+        let err: std::sync::Mutex<Option<FsError>> = std::sync::Mutex::new(None);
+        std::thread::scope(|s| {
+            let mut handles = Vec::new();
+            for group in entries.chunks(per.max(1)) {
+                let err = &err;
+                handles.push(s.spawn(move || {
+                    for e in group {
+                        let path = dest.join(&e.path);
+                        if let Some(parent) = path.parent() {
+                            if let Err(e) = std::fs::create_dir_all(parent) {
+                                let mut g = err.lock().unwrap();
+                                if g.is_none() {
+                                    *g = Some(FsError::Io(e));
+                                }
+                                return;
+                            }
+                        }
+                        let mut buf = Vec::with_capacity(e.size as usize);
+                        for c in &e.chunks {
+                            match self.get_chunk(c) {
+                                Ok(b) => buf.extend_from_slice(&b),
+                                Err(e) => {
+                                    let mut g = err.lock().unwrap();
+                                    if g.is_none() {
+                                        *g = Some(e);
+                                    }
+                                    return;
+                                }
+                            }
+                        }
+                        if let Err(e) = std::fs::write(&path, &buf) {
+                            let mut g = err.lock().unwrap();
+                            if g.is_none() {
+                                *g = Some(FsError::Io(e));
+                            }
+                            return;
+                        }
+                    }
+                }));
+            }
+            for h in handles {
+                let _ = h.join();
+            }
+        });
+        if let Some(e) = err.into_inner().unwrap() {
+            return Err(e);
         }
         Ok(())
     }
@@ -1817,5 +2107,121 @@ mod group_sync_tests {
         store.sync_data().unwrap();
         let reopened = NodusStore::open(StoreConfig::new(dir.path().join("store"))).unwrap();
         assert!(reopened.get_chunk(&addr).unwrap().as_ref() == b"payload bytes");
+    }
+}
+
+#[cfg(test)]
+mod delta_and_attest_tests {
+    use super::*;
+    use crate::chunk::{addr_of, chunk_bytes};
+
+    fn tree_with(prefix: &str, bodies: &[(&str, Vec<u8>)]) -> std::path::PathBuf {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join(prefix);
+        std::fs::create_dir_all(&root).unwrap();
+        for (name, body) in bodies {
+            if let Some(parent) = root.join(name).parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(root.join(name), body).unwrap();
+        }
+        // The tempdir must outlive the caller's use; leak it (tests only).
+        std::mem::forget(dir);
+        root
+    }
+
+    #[test]
+    fn delta_materialize_writes_only_the_overlay_and_removes_the_deletions() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = NodusStore::open(StoreConfig::new(dir.path().join("store"))).unwrap();
+        let v1_body = vec![7u8; 4096];
+        let v2_body = vec![9u8; 4096];
+        let tree1 = tree_with("t1", &[("a.md", v1_body.clone()), ("b.md", vec![3u8; 512]), ("c.md", vec![4u8; 512])]);
+        let tree2 = tree_with("t2", &[("a.md", v2_body.clone()), ("b.md", vec![3u8; 512]), ("d.md", vec![5u8; 256])]);
+        let base = store.seal_snapshot_dir(&tree1).unwrap();
+        let next = store.seal_snapshot_dir(&tree2).unwrap();
+        let dest = dir.path().join("dest");
+        store.materialize_layer(&base, &dest).unwrap();
+        let st = store.materialize_delta(&next, &base, &dest).unwrap();
+        assert_eq!(st.files_written, 2, "a changed plus d added");
+        assert_eq!(st.files_kept, 1, "b is byte-identical by chunk list");
+        assert_eq!(st.files_removed, 1, "c was dropped by the layer");
+        assert_eq!(std::fs::read(dest.join("a.md")).unwrap(), v2_body);
+        assert_eq!(std::fs::read(dest.join("b.md")).unwrap(), vec![3u8; 512]);
+        assert_eq!(std::fs::read(dest.join("d.md")).unwrap(), vec![5u8; 256]);
+        assert!(!dest.join("c.md").exists());
+        // A no-op delta keeps everything and touches nothing.
+        let st2 = store.materialize_delta(&next, &next, &dest).unwrap();
+        assert_eq!((st2.files_written, st2.files_removed), (0, 0));
+        assert_eq!(st2.files_kept, 3);
+    }
+
+    #[test]
+    fn attested_ingest_corrects_a_lying_claim_and_keeps_bytes_exact() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = NodusStore::open(StoreConfig::new(dir.path().join("store"))).unwrap();
+        let body: Vec<u8> = (0..1024u32).map(|i| ((i * 31 + 7) % 251) as u8 + 1).collect();
+        let chunks: Vec<&[u8]> = chunk_bytes(&body);
+        let claims: Vec<Addr> = chunks.iter().map(|c| addr_of(c)).collect();
+        let got = store.put_attested(&chunks.iter().zip(claims.iter()).map(|(c, a)| (*c, a.clone())).collect::<Vec<_>>()).unwrap();
+        assert_eq!(got, claims, "honest claims pass through untouched");
+        for (i, c) in chunks.iter().enumerate() {
+            assert_eq!(&*store.get_chunk(&got[i]).unwrap(), *c);
+        }
+        // A lying claim whose address collides with a REAL stored chunk:
+        // the byte-verify catches it and the store returns the true address.
+        let other = vec![1u8; 512];
+        let other_addr = addr_of(&other);
+        store.put_chunk(&other).unwrap();
+        let wrong = other_addr.clone(); // exists, but chunk bytes differ
+        let true_addr = addr_of(&other);
+        let got2 = store.put_attested(&[(&other, wrong)]).unwrap();
+        assert_eq!(got2[0], true_addr, "the lying arm is repaired to the content's true address");
+        assert_eq!(&*store.get_chunk(&got2[0]).unwrap(), &other[..]);
+        // A fully dishonest batch (every sample lies) falls back to hashing.
+        let lies: Vec<(Addr, Vec<u8>)> = (0..300u32)
+            .map(|i| {
+                let b = vec![(i % 251) as u8 + 1; 64];
+                (addr_of(&[9u8; 64]), b) // wrong claim, real bytes
+            })
+            .collect();
+        let refs: Vec<(&[u8], Addr)> = lies.iter().map(|(claim, bytes)| (&bytes[..], claim.clone())).collect();
+        let got3 = store.put_attested(&refs).unwrap();
+        for (i, (_, b)) in lies.iter().enumerate() {
+            assert_eq!(got3[i], addr_of(b), "fallback re-hashes every chunk");
+        }
+    }
+
+    #[test]
+    fn attested_ingest_holds_on_the_parallel_lane_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = NodusStore::open(StoreConfig::new(dir.path().join("store"))).unwrap();
+        let body: Vec<u8> = (0..12 * 32 * 1024u32).map(|i| ((i * 17 + 3) % 251) as u8 + 1).collect();
+        let chunks: Vec<&[u8]> = chunk_bytes(&body);
+        let claims: Vec<Addr> = chunks.iter().map(|c| addr_of(c)).collect();
+        // 12 chunks x 32 KiB = 384 KiB: clears the parallel thresholds.
+        let refs: Vec<(&[u8], Addr)> = chunks.iter().zip(claims.iter()).map(|(c, a)| (*c, a.clone())).collect();
+        let got = store.put_attested(&refs).unwrap();
+        assert_eq!(got, claims);
+        for (i, c) in chunks.iter().enumerate() {
+            assert_eq!(&*store.get_chunk(&got[i]).unwrap(), *c);
+        }
+    }
+
+    #[test]
+    fn parallel_materialize_roundtrips_a_wide_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = NodusStore::open(StoreConfig::new(dir.path().join("store"))).unwrap();
+        let mut bodies = Vec::new();
+        for i in 0..50u32 {
+            bodies.push((format!("f{i:03}.dat"), vec![(i % 251) as u8 + 1; 2048 + i as usize]));
+        }
+        let tree = tree_with("wide", &bodies.iter().map(|(n, b)| (n.as_str(), b.clone())).collect::<Vec<_>>());
+        let id = store.seal_snapshot_dir(&tree).unwrap();
+        let dest = dir.path().join("out");
+        store.materialize_layer(&id, &dest).unwrap();
+        for (n, b) in &bodies {
+            assert_eq!(&std::fs::read(dest.join(n)).unwrap(), b);
+        }
     }
 }

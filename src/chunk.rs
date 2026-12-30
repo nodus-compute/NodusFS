@@ -108,6 +108,13 @@ fn hw_sha256(chunk: &[u8]) -> [u8; 32] {
     md
 }
 
+/// The read lane's final-copy switch: the parallel ordered copy serves big
+/// reads from the RAM tier without a serial memcpy floor.
+/// NODUSFS_READ_PAR_COPY=0 restores the serial extend for attribution.
+pub fn read_par_copy_enabled() -> bool {
+    std::env::var("NODUSFS_READ_PAR_COPY").as_deref() != Ok("0")
+}
+
 /// The write-time cut for a byte stream of `len` bytes: the len/8
 /// sub-chunk rule under 512 KiB (agent transcripts, context notes, ledger
 /// rows), the 64 KiB ceiling over it, and the 1 MiB large-file regime at

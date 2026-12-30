@@ -386,6 +386,9 @@ fn loss_lane_toggles() -> Value {
         "legacy_stat_scan": flag("NODUSFS_LEGACY_STAT", false),
         "drop_par_sync": flag("NODUSFS_DROP_PAR_SYNC", true),
         "drop_skip_clean": flag("NODUSFS_DROP_SKIP_CLEAN", true),
+        "seg_mmap_tail": flag("NODUSFS_SEG_MMAP", true),
+        "read_par_copy": flag("NODUSFS_READ_PAR_COPY", true),
+        "materialize_par": flag("NODUSFS_MATERIALIZE_PAR", true),
         "worker_cores": std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1),
     })
 }

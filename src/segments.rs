@@ -32,6 +32,10 @@ use std::path::{Path, PathBuf};
 pub(crate) const SEGMENT_MAX_BYTES: u64 = 4 * 1024 * 1024;
 pub(crate) const HEADER_LEN: u64 = 4 + 32;
 
+/// The mapped-tail window: the tail file is reserved one window past the
+/// last written byte so consecutive batches ride one mapping.
+const MMAP_TAIL_WINDOW: u64 = 64 * 1024 * 1024;
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SegLoc {
     pub seg: u32,
@@ -39,6 +43,11 @@ pub(crate) struct SegLoc {
     pub len: u32,
 }
 
+/// One open segment tail. Frames append either through the mapped tail
+/// (memcpy into a shared mapping; the durability point's fdatasync flushes
+/// mapped dirty pages exactly like buffered-write page cache) or through
+/// the plain buffered write. NODUSFS_SEG_MMAP=0 forces the write shape for
+/// attribution.
 struct Writer {
     id: u32,
     file: std::fs::File,
@@ -46,11 +55,61 @@ struct Writer {
     /// This segment's own frames (addr, offset, len): the roll-time index
     /// write reads this instead of filtering the whole store index.
     frames: Vec<(Addr, u64, u32)>,
+    /// The mapped tail window (mapped bytes covered) when the mapped-tail
+    /// shape is enabled; None until the first append needs a window.
+    mapped: Option<(memmap2::MmapMut, u64)>,
+    /// Cached toggle: the env read happens once per writer, never per batch.
+    tail_mapped: bool,
+}
+
+impl Writer {
+    fn open(id: u32, file: std::fs::File, tail_mapped: bool) -> Writer {
+        Writer { id, file, offset: 0, frames: Vec::new(), mapped: None, tail_mapped }
+    }
+
+    /// Ensure the mapping covers [0, offset + need). The file grows sparse
+    /// (a reserved tail is zero pages until written) and remaps on growth.
+    fn ensure_mapped(&mut self, need: u64) -> std::io::Result<()> {
+        let want = self.offset + need;
+        let covered = self.mapped.as_ref().map(|(_, len)| *len).unwrap_or(0);
+        if covered >= want {
+            return Ok(());
+        }
+        // Grow a window past the need so consecutive batches ride one map.
+        let grow = want.max(self.offset + MMAP_TAIL_WINDOW).next_multiple_of(MMAP_TAIL_WINDOW);
+        self.mapped = None;
+        self.file.set_len(grow)?;
+        let map = unsafe { memmap2::MmapMut::map_mut(&self.file)? };
+        self.mapped = Some((map, grow));
+        Ok(())
+    }
+
+    /// Append one byte run at the tail (frames, or a whole small batch).
+    fn append_bytes(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        if !self.tail_mapped {
+            self.file.write_all(bytes)?;
+            self.offset += bytes.len() as u64;
+            return Ok(());
+        }
+        self.ensure_mapped(bytes.len() as u64)?;
+        let (map, _) = self.mapped.as_mut().unwrap();
+        let off = self.offset as usize;
+        map[off..off + bytes.len()].copy_from_slice(bytes);
+        self.offset += bytes.len() as u64;
+        Ok(())
+    }
+}
+
+fn tail_mapped_enabled() -> bool {
+    std::env::var("NODUSFS_SEG_MMAP").as_deref() != Ok("0")
 }
 
 pub(crate) struct SegmentStore {
     dir: PathBuf,
     index: HashMap<Addr, SegLoc>,
+    /// The mapped-tail lever for this store's writer (NODUSFS_SEG_MMAP=0
+    /// forces the buffered shape for attribution; tests inject both).
+    tail_mapped: bool,
     files: HashMap<u32, std::fs::File>,
     writer: Option<Writer>,
     next_seg: u32,
@@ -71,7 +130,15 @@ impl SegmentStore {
         }
     }
 
+    /// Open with the shipped mapped-tail default (NODUSFS_SEG_MMAP=0
+    /// forces the buffered shape for attribution).
     pub fn open(dir: &Path) -> Result<SegmentStore, FsError> {
+        Self::open_with_tail_mapped(dir, tail_mapped_enabled())
+    }
+
+    /// Open with an explicit tail shape (tests inject both sides without
+    /// touching process env).
+    pub(crate) fn open_with_tail_mapped(dir: &Path, tail_mapped: bool) -> Result<SegmentStore, FsError> {
         std::fs::create_dir_all(dir)?;
         let mut index = HashMap::new();
         let mut ids: Vec<u32> = Vec::new();
@@ -115,7 +182,7 @@ impl SegmentStore {
             }
         }
         let next_seg = index.values().map(|l| l.seg).max().map(|m| m + 1).unwrap_or(0);
-        Ok(SegmentStore { dir: dir.to_path_buf(), index, files: HashMap::new(), writer: None, next_seg, unsynced: None })
+        Ok(SegmentStore { dir: dir.to_path_buf(), index, tail_mapped, files: HashMap::new(), writer: None, next_seg, unsynced: None })
     }
 
     /// True when the address is known to this store (no disk touch).
@@ -157,7 +224,7 @@ impl SegmentStore {
             self.next_seg += 1;
             let path = self.dir.join(format!("seg-{id}.seg"));
             let file = std::fs::OpenOptions::new().create(true).read(true).append(true).open(&path)?;
-            self.writer = Some(Writer { id, file, offset: 0, frames: Vec::new() });
+            self.writer = Some(Writer::open(id, file, self.tail_mapped));
         }
         let w = self.writer.as_mut().unwrap();
         let base = w.offset;
@@ -169,11 +236,12 @@ impl SegmentStore {
             });
             w.frames.push((addr.clone(), base + off_in_buf, *len));
         }
-        // Append mode: every write lands at the file end; the internal
-        // offset tracks it without a seek syscall per batch.
-        w.file.write_all(&buf)?;
-        w.offset += buf.len() as u64;
-        self.note_unsynced(buf.len() as u64);
+        // One append per batch: the mapped tail memcpy's (no syscall per
+        // batch) and the buffered shape write_all's; the accounting and
+        // the durability point are identical on both shapes.
+        let buf_len = buf.len() as u64;
+        w.append_bytes(&buf)?;
+        self.note_unsynced(buf_len);
         Ok(fresh)
     }
 
@@ -202,7 +270,7 @@ impl SegmentStore {
             self.next_seg += 1;
             let path = self.dir.join(format!("seg-{id}.seg"));
             let file = std::fs::OpenOptions::new().create(true).read(true).append(true).open(&path)?;
-            self.writer = Some(Writer { id, file, offset: 0, frames: Vec::new() });
+            self.writer = Some(Writer::open(id, file, self.tail_mapped));
         }
         let w = self.writer.as_mut().unwrap();
         let base = w.offset;
@@ -219,10 +287,9 @@ impl SegmentStore {
                 fresh += 1;
             }
             w.frames.push((addr.clone(), base + written, frame.len().saturating_sub(HEADER_LEN as usize) as u32));
-            w.file.write_all(frame)?;
+            w.append_bytes(frame)?;
             written += frame.len() as u64;
         }
-        w.offset += written;
         self.note_unsynced(written);
         Ok(fresh)
     }
@@ -290,6 +357,14 @@ impl SegmentStore {
     /// this index is complete and trusted at every later open.
     pub fn finalize_writer(&mut self) -> Result<(), FsError> {
         if let Some(w) = &mut self.writer {
+            // The mapped tail's reservation leaves the file longer than its
+            // data; drop the mapping first (a shrink under a live mapping
+            // is a SIGBUS), then truncate to the true end so the rolled
+            // segment's on-disk shape matches the buffered shape exactly.
+            if let Some((map, _)) = w.mapped.take() {
+                drop(map);
+                w.file.set_len(w.offset)?;
+            }
             w.file.sync_data()?;
             let idx_path = self.dir.join(format!("seg-{}.idx.json", w.id));
             let map: HashMap<Addr, (u64, u32)> = w
@@ -406,6 +481,14 @@ pub(crate) fn scan_frames(path: &Path) -> Result<FrameIndex, FsError> {
     let mut off = 0usize;
     while off + HEADER_LEN as usize <= raw.len() {
         let len = u32::from_le_bytes(raw[off..off + 4].try_into().unwrap()) as usize;
+        if len == 0 {
+            // A zero payload length never occurs on a real frame (every
+            // payload carries the object magic plus a zstd frame header),
+            // so zero here means the writer's reserved-but-unwritten tail
+            // (the mapped-tail reserve) or a torn tail: stop, and the
+            // caller's set_len(end) truncates the reserve away.
+            break;
+        }
         if off + HEADER_LEN as usize + len > raw.len() {
             break; // torn tail
         }
@@ -485,5 +568,137 @@ mod tests {
         assert!(s2.get(&chunk::addr_of(&data)).unwrap().is_some());
         // The index was rebuilt and persisted (self-healed).
         assert!(segs.join("seg-0.idx.json").exists());
+    }
+}
+#[cfg(test)]
+mod tail_mapped_tests {
+    use super::*;
+    use crate::chunk;
+    use std::io::Read as _;
+
+    fn tmp() -> tempfile::TempDir {
+        tempfile::tempdir().unwrap()
+    }
+
+    fn batch(seed: u64, count: usize) -> Vec<(Addr, Vec<u8>)> {
+        let mut x = seed | 1;
+        let mut out = Vec::new();
+        for i in 0..count {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let data = vec![(x % 251) as u8 + 1; 608 + i];
+            out.push((chunk::addr_of(&data), chunk::compress_at(&data, 3).unwrap()));
+        }
+        out
+    }
+
+    fn tree(root: &Path) -> Vec<(String, Vec<u8>)> {
+        let mut out: Vec<(String, Vec<u8>)> = Vec::new();
+        for e in std::fs::read_dir(root).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                out.extend(tree(&p));
+            } else {
+                let mut v = Vec::new();
+                std::fs::File::open(&p).unwrap().read_to_end(&mut v).unwrap();
+                out.push((p.strip_prefix(root).unwrap().to_string_lossy().into_owned(), v));
+            }
+        }
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn mapped_tail_bytes_are_identical_to_the_buffered_shape() {
+        let batches: Vec<Vec<(Addr, Vec<u8>)>> = vec![batch(1, 40), batch(2, 40), batch(3, 40)];
+        let mut shapes: Vec<Vec<(String, Vec<u8>)>> = Vec::new();
+        for mapped in [false, true] {
+            let dir = tmp();
+            {
+                let mut s = SegmentStore::open_with_tail_mapped(&dir.path().join("segs"), mapped).unwrap();
+                for b in &batches {
+                    s.put_batch(b).unwrap();
+                }
+                s.finalize_writer().unwrap();
+            }
+            shapes.push(tree(&dir.path().join("segs")));
+        }
+        // Segment payloads are byte-identical across the shapes. The index
+        // files carry the same (addr -> (offset, len)) content; their JSON
+        // key order is a hash-map artifact, so compare them parsed.
+        for (a, b) in shapes[0].iter().zip(shapes[1].iter()) {
+            assert_eq!(a.0, b.0);
+            if a.0.ends_with(".idx.json") {
+                let ia: HashMap<String, (u64, u32)> = serde_json::from_slice(&a.1).unwrap();
+                let ib: HashMap<String, (u64, u32)> = serde_json::from_slice(&b.1).unwrap();
+                assert_eq!(ia, ib, "index content must match for {}", a.0);
+            } else {
+                assert_eq!(a.1, b.1, "segment bytes must match for {}", a.0);
+            }
+        }
+    }
+
+    #[test]
+    fn mapped_tail_reserved_length_self_heals_on_reopen() {
+        let dir = tmp();
+        let segs = dir.path().join("segs");
+        let b1 = batch(9, 30);
+        let b2 = batch(10, 30);
+        let stored: usize = b1.iter().chain(b2.iter()).map(|(_, p)| 36 + p.len()).sum();
+        let expect: Vec<(Addr, Vec<u8>)> = b1.iter().chain(b2.iter()).cloned().collect();
+        {
+            let mut s = SegmentStore::open_with_tail_mapped(&segs, true).unwrap();
+            s.put_batch(&b1).unwrap();
+            s.put_batch(&b2).unwrap();
+            // Drop without rolling: the writer's reserved file stays longer
+            // than its data (the reserve is the mapped-tail shape's floor).
+        }
+        let seg_path = segs.join("seg-0.seg");
+        let reserved = std::fs::metadata(&seg_path).unwrap().len() as usize;
+        assert!(reserved >= 64 << 20, "the reserve window must be in place, got {reserved}");
+        // Reopen: the scan is the authority and truncates the reserve away.
+        let _s2 = SegmentStore::open_with_tail_mapped(&segs, true).unwrap();
+        let healed = std::fs::metadata(&seg_path).unwrap().len() as usize;
+        assert_eq!(healed, stored, "the healed tail must end exactly at the last full frame");
+        let mut s2 = SegmentStore::open_with_tail_mapped(&segs, true).unwrap();
+        for (addr, payload) in &expect {
+            assert_eq!(s2.get(addr).unwrap().unwrap(), *payload);
+        }
+        // A new batch still lands and reads through the healed tail.
+        let b3 = batch(11, 5);
+        for (addr, payload) in &b3 {
+            s2.put_batch(&[(addr.clone(), payload.clone())]).unwrap();
+        }
+        for (addr, payload) in &b3 {
+            assert_eq!(s2.get(addr).unwrap().unwrap(), *payload);
+        }
+    }
+
+    #[test]
+    fn mapped_tail_rolls_across_the_reserve_window_and_every_frame_reads() {
+        let dir = tmp();
+        let mut s = SegmentStore::open_with_tail_mapped(&dir.path().join("segs"), true).unwrap();
+        let mut expect: Vec<(Addr, Vec<u8>)> = Vec::new();
+        // ~64 KiB frames, one >4 MiB batch per round: the roll happens at
+        // entry and every rolled segment must read back after a reopen.
+        for round in 0..80u64 {
+            let mut b = Vec::new();
+            for k in 0..64u64 {
+                let mut p = vec![5u8; 64 * 1024];
+                p[0] = (round * 7 + k) as u8;
+                let addr = chunk::addr_of(&p);
+                let comp = chunk::compress_at(&p, 3).unwrap();
+                b.push((addr.clone(), comp.clone()));
+                expect.push((addr, comp));
+            }
+            s.put_batch(&b).unwrap();
+        }
+        s.finalize_writer().unwrap();
+        let mut s2 = SegmentStore::open_with_tail_mapped(&dir.path().join("segs"), true).unwrap();
+        assert!(s2.len() >= 128, "rolled into multiple segments");
+        for (addr, payload) in &expect {
+            assert_eq!(s2.get(addr).unwrap().unwrap().as_slice(), payload.as_slice());
+        }
     }
 }
