@@ -503,7 +503,7 @@ row lands measured, not assumed.
 
 1. ✅ Design + interface freeze (this doc).
 2. ✅ Bench harness + baselines measured **before** FS code lands.
-3. ✅ Prototype `nodusfs` crate (canonical public repo `pvarshh/nodus-fs`)
+3. ✅ Prototype `nodusfs` crate (canonical public repo `nodus-compute/NodusFS`)
    (Apache-2.0), own workspace at repo root.
 4. ✅ Head-to-head runs + the v1 write path (segment packing + batching +
    the zstd tune) + swarm v1 with measured rows S1-S3 (§11).
