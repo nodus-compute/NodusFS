@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Pranav Varshney and Nodus Factory contributors
+// Copyright (c) 2026 Pranav Varshney and NodusFS contributors
 // SPDX-License-Identifier: Apache-2.0
 
 //! The store: chunk objects on disk, the RAM-first LRU tier, layer
@@ -1362,7 +1362,7 @@ impl NodusStore {
         }
     }
 
-    /// The swarm's current layer — the head every crew session opens on.
+    /// The swarm's current layer — the head every member session opens on.
     pub fn swarm_head(&self, ns: &str) -> Result<Option<LayerId>, FsError> {
         self.swarm_head_snapshot(ns)
     }

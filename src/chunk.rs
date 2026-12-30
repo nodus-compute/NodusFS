@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Pranav Varshney and Nodus Factory contributors
+// Copyright (c) 2026 Pranav Varshney and NodusFS contributors
 // SPDX-License-Identifier: Apache-2.0
 
 //! Chunking + addressing. v0: fixed 64 KiB cuts (no CDC; docs/nodusfs.md

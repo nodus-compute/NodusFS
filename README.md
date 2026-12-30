@@ -230,7 +230,7 @@ reports unless you pass `--reap`; see [docs/performance.md](docs/performance.md)
 - `SwarmView` implementation of the v1 swarm design.
 - Content-defined chunking, with its own benchmark.
 - ZFS and btrfs snapshot and clone benchmarks.
-- A git or crates.io dependency in place of the monorepo's path dependency.
+- A crates.io release.
 
 ## Docs
 
@@ -252,15 +252,6 @@ GitHub Actions runs `make verify` on Linux and macOS, clippy with the FUSE mount
 the three proofs, and a check that the charts match the benchmark JSON. To run the
 same gate before each push, install the hook with `make hooks`. Benchmarks are not
 run in CI: they need a quiet machine.
-
-## Provenance
-
-Clean-room original code: not a fork of, and containing no code derived
-from, any third-party filesystem. The design and implementation were written
-inside the Nodus Factory monorepo and are published here as the standalone
-home. NodusFS is part of the Nodus Factory ecosystem; the monorepo (engine,
-relay, orchestrator, interface) remains AGPL-3.0-only at
-[pvarshh/nodus-factory](https://github.com/pvarshh/nodus-factory).
 
 ## License
 

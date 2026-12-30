@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Pranav Varshney and Nodus Factory contributors
+// Copyright (c) 2026 Pranav Varshney and NodusFS contributors
 // SPDX-License-Identifier: Apache-2.0
 
 //! The per-session COW view: overlay over an immutable base layer, chunked

@@ -1,16 +1,11 @@
 # NodusFS: a filesystem built for agent workloads
 
-**Status:** v0 design, interface FROZEN for the prototype. 2026-12-28, perf
-wave A of the Nodus Factory monorepo, followed the same day by the
-write-path pass (tail-only appends + group commit, same-window A/B
-receipts in the README). Device of record: MacBook Pro (arm64,
-10 cores, 16 GB) for the prototype + quick benches; the Factory Mac mini is the
-full-bench lane (queue-held tonight; no mini launches from this wave).
+**Status:** v0 design, interface FROZEN for the prototype, 2026-12-28. Device of
+record: MacBook Pro (arm64, 10 cores, 16 GB) for the prototype and quick benches.
 
-Directive (Pranav, Dec 28): *"we want a CUSTOM filesystem that is SUPERIOR to all
-other file systems"*, scoped honestly here to **superior for agent workloads**,
-proven by measured head-to-head runs on the workloads that matter (§8), with
-plainly stated places where a general-purpose FS still wins (§10).
+The goal is a filesystem that is **superior for agent workloads**, proven by
+measured head-to-head runs on the workloads that matter (§8), with plainly
+stated places where a general-purpose FS still wins (§10).
 
 ---
 
@@ -19,9 +14,8 @@ plainly stated places where a general-purpose FS still wins (§10).
 Agent sessions today each materialize a real checkout. The measured shape of
 that on this device (perf-wave audit, Dec 28):
 
-- 92 Capy worktree slots on the machine; a fresh slice costs ~0.76 s of bun
-  install but ~207 MB of `node_modules` and (once built) ~1.5 GB of
-  `engine/target` per checkout that builds.
+- A fresh checkout costs hundreds of MB of `node_modules` and (once built)
+  ~1.5 GB of `target` per checkout that builds.
 - Session boot = git worktree/clone + install + build: seconds to minutes.
 - Agent context reads (system prompt, memory records, ledger tail, transcripts)
   are many small reads against files the last N sessions also touched.
@@ -45,7 +39,7 @@ Goals (v0):
 5. Tear-down by reference drop: dropping the last session reference reclaims
    its overlay cost; the store keeps only still-referenced layers.
 6. A journaled provenance log per file op, replayable into the session state,
-   and carrying the relay receipt seq when one exists (the receipts seam).
+   and carrying an external receipt seq when one exists (the receipts seam).
 
 Non-goals (v0): POSIX mount semantics on macOS (see §7), network/multi-host
 sharing, arbitrary syscall surface, ACLs, crash-consistency beyond the journal
@@ -102,10 +96,10 @@ chunks was listed here at v0 and has since landed: §13.)
 - **Journal.** Append-only JSONL per store: one record per session op
   (open/read-aggregate/write/delete/commit/drop) with timestamps, chunk
   addresses, byte counts, and an optional `receipt_seq` back-reference into
-  the relay receipt log. Replay of (open + ops) reconstructs a session's
+  an external receipt log. Replay of (open + ops) reconstructs a session's
   overlay, the replayable-sessions / second-brain seam.
 
-## 4. Interface: FROZEN for v0 (the engine codes against this)
+## 4. Interface: FROZEN for v0 (consumers code against this)
 
 ```rust
 /// A per-session COW view. The only surface agent-side code touches.
@@ -142,7 +136,7 @@ pub trait AgentFs {
 }
 ```
 
-Wire shape (the service seam, same philosophy as the engine's versioned UDS
+Wire shape (the service seam, a versioned UDS
 contract): line-delimited JSON over a UDS, one request/response per line:
 `{"id":n,"op":"open|read|write|stat|list|commit|drop|stats", ...}`. v0 ships
 `nodusfsd` + a thin client; the bench measures the in-process library path and
@@ -232,7 +226,7 @@ labels the UDS path separately.
   path never re-chunks the file, so the record is O(append) bytes, not
   O(file)); replay extends the entry's chunk list in journal order the
   same way the runtime does. Torn tail = last line without `\n` → dropped
-  on replay (same contract as the relay receipt log).
+  on replay (the journal's durability contract).
 - **Tail-only chunking (v1.1 appends).** An append keeps the entry's whole
   existing chunk list intact and appends `chunk_bytes(data)` for the
   appended bytes only: no read of the file, no re-chunk of the prefix, and
@@ -304,23 +298,17 @@ labels the UDS path separately.
 | RAM disk (`hdiutil ram://` + `diskutil eraseVolume HFS+`) | works **user-level, no sudo**: 64 MiB volume at `/Volumes/nodusram`, 3.9 GB/s sequential write | none | used as the tmpfs *baseline*, not the seam |
 | **in-process library + UDS service (`nodusfsd`) + Rust client shim** | n/a | none | **chosen for v0** |
 
-Rationale: the engine already standardized on "one Rust sidecar, versioned
-line protocol over UDS" (the Nodus Factory monorepo's docs/architecture.md §3);
-NodusFS joins that shape
-instead of fighting macOS mount permissions. The Linux/mini lane gets a real
-FUSE3 mount (`fusermount` is unprivileged there) as the wave-2 seam; v0 keeps
-the mount behind the same trait so nothing above it changes.
+Rationale: one Rust sidecar speaking a line protocol over a UDS needs no macOS
+mount permissions. Linux gets a real FUSE3 mount (`fusermount` is unprivileged
+there) behind the same trait, so nothing above it changes.
 
 ## 8. Benchmark plan (harness EXISTS and baselines run BEFORE the FS code)
 
 Harness: a plain Rust bin (`cargo run --release --bin nodusfs-bench -- --quick`,
 or `make bench`). Baselines for arbitrary mounted POSIX filesystems
-(JuiceFS, NFS, btrfs: the Linux-lane rows) are in flight on the monorepo's
-wave-B lane; they will run the same harness unmodified. The monorepo's
-standing sweep wires this harness as a quick-safe stage via a path dependency
-on this repo. Every number lands in
-`bench/results/nodusfs.json` with the honesty
-label and the device's ambient-load snapshot (load avg, swap) at run time.
+(JuiceFS, NFS, btrfs: the Linux-lane rows) run the same harness unmodified.
+Every number lands in `bench/results/nodusfs.json` with the honesty label and
+the device's ambient-load snapshot (load avg, swap) at run time.
 
 | id | workload | metric | baselines on the same box |
 |---|---|---|---|
@@ -340,19 +328,15 @@ lane)** rather than an invented number.
 
 ## 9. Integration sketch (behind the trait, no big-bang cutover)
 
-- **Engine agent sessions** (`factory-engine` / PTY hosts in `factory-agent`):
-  a session's scratch FS (transcripts, per-run scratch) becomes an
-  `AgentView` over a base layer seeded by `seal_snapshot` of the checked-out
-  tree. The trait keeps today's real-dir behavior available (`materialize`)
-  so nothing is forced over at once.
-- **Orchestrator per-thread worktrees**: the orchestrator keeps git
-  worktrees as the source of truth for *code*, and additionally seals each
-  session's starting tree into NodusFS so context reads and receipts-grade
-  replay come from the store, not from re-reading the disk.
-- **Memory substrate** (`factory-memory`): payload blobs (`payload.rs` reads
-  `{hash}.blob` files) can be served from NodusFS chunks: the blob hash and
-  the chunk address are both content-derived, so the substrate's store maps
-  onto the chunk store without a second dedup layer.
+- **Agent sessions:** a session's scratch files (transcripts, per-run scratch)
+  become an `AgentView` over a base layer seeded by `seal_snapshot` of the
+  checked-out tree. `materialize` keeps real-directory behavior available, so
+  nothing is forced over at once.
+- **Per-task worktrees:** git stays the source of truth for code. Each
+  session's starting tree is also sealed into NodusFS, so context reads and
+  replay come from the store.
+- **Blob stores:** content-addressed blobs map onto the chunk store without a
+  second dedup layer.
 
 ## 10. Honest limits (where a general FS still wins)
 
@@ -392,7 +376,7 @@ lane)** rather than an invented number.
   measured across 8 sessions). CDC is a v1 candidate with its own bench.
 - Single-host scope: no cross-device dedup, no replication.
 
-## 11. Swarm: the filesystem as the crew's bus (v1, additive)
+## 11. Swarm: the filesystem as the swarm's bus (v1, additive)
 
 The brief: NodusFS is designed **for agent swarms and their communication
 with each other**. v1 ships that as an additive extension: the frozen v0
@@ -457,25 +441,6 @@ interface is untouched, and every swarm primitive composes with it:
   auditable from the filesystem itself, with no external coordination
   store.
 
-### The bus as khipu carrier (KHBLK01)
-
-The bus is codec-agnostic: a message is bytes and lands as
-content-addressed chunks, so a swarm's shared prompt and artifact prefixes
-dedup across members by construction. The intended dense-payload carrier is
-the **KHBLK01** block layout from the khipu comms prototype (§khipu spec,
-now integrated): 64 KiB blocks with a 64-byte self-describing header whose
-payload SHA-256 **is** the content address; a block published to a swarm
-namespace verifies by hash on read without re-decoding, and the same
-dedup domain (identical payload bytes → identical chunk address) applies to
-messages and files alike. The khipu prototype's measured codec numbers carry
-over as the reason this integration is the default: **0.74 ms p50
-commit→verify→spine at 0 tokens**, spine sizes 336-1440 bits, canvas
-fidelity 0.582 vs words 0.337, and the words-in-prompt alternative measured
-at 1098–1755 tokens with reproduced parse corruption (2/2). The
-`dense/khipu+v1` UDS fallback kind is the degrade seam: when the FS service
-is unreachable, the bus falls back to a socket carrying the same block
-layout, not a new protocol.
-
 ### Measured swarm rows (MacBook, ambient load 6.12 recorded; write-path pass rows same-window ambient 3.1-4.8)
 
 | row | NodusFS | baseline | note | label |
@@ -492,7 +457,7 @@ over object storage built for training-data scale. These are different
 products and the comparison is a required row, not a dismissal: the same
 harness runs against a locally mounted JuiceFS (SQLite/local-disk backend,
 no cloud) through the `--posix-dir` baseline flag, on the Linux lane (the
-MacBook has no FUSE; the mini's queue owns the row alongside overlayfs and
+MacBook has no FUSE; the Mac mini runs the row alongside overlayfs and
 ZFS/btrfs clones). What we expect to win on agent-local shape: session
 boot, context reads, dedup, the bus itself (a namespace head and CAS
 publish are not a JuiceFS concept). And what we expect to lose on
@@ -512,8 +477,7 @@ row lands measured, not assumed.
    the README.
 6. ✅ nodusfs-gc (Dec 29, this repo): content-addressed gc of uncommitted
    floating chunks; report-only default, checkpointed reap, eval battery (§13).
-7. Integration PR behind the trait (follow-up; not this wave).
-8. Linux lane: FUSE3 mount + JuiceFS/overlayfs/ZFS rows on the mini.
+7. Linux lane: FUSE3 mount + JuiceFS/overlayfs/ZFS rows on the mini.
 
 ## 13. Garbage collection (nodusfs-gc, landed Dec 29)
 

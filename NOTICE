@@ -1,11 +1,5 @@
 NodusFS
-Copyright (C) 2026 Pranav Varshney and Nodus Factory contributors
+Copyright (C) 2026 Pranav Varshney and NodusFS contributors
 
-This product is clean-room original code: it is not a fork of, and contains no
-code derived from, any third-party filesystem. The design and implementation
-originated in the Nodus Factory monorepo (pvarshh/nodus-factory,
-AGPL-3.0-only) and are published here as the standalone home, separately
-licensed under Apache-2.0.
-
-NodusFS is part of the Nodus Factory ecosystem:
-https://github.com/pvarshh/nodus-factory
+This product is original code: it is not a fork of, and contains no code
+derived from, any third-party filesystem.
