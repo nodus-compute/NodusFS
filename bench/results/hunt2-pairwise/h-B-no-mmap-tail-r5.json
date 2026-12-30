@@ -1,0 +1,494 @@
+{
+  "ambient_start": {
+    "label": "measured",
+    "load_15m": 2.53,
+    "load_1m": 1.94,
+    "load_5m": 2.0,
+    "load_sample": "sysctl vm.loadavg: vm.loadavg: { 1.94 2.00 2.53 }",
+    "rss_kb": 766624,
+    "swap": "vm.swapusage: total = 10240.00M  used = 9132.81M  free = 1107.19M  (encrypted)"
+  },
+  "eval": {
+    "checks": {
+      "E1": {
+        "evidence": {
+          "bytes_checked": 3264000,
+          "claim": "every committed file reads back and materializes byte-identical to its source body; dedup never loses a byte",
+          "files_checked": 1600,
+          "files_per_session": 200,
+          "logical_bytes": 3264000,
+          "mismatches": 0,
+          "sessions": 8,
+          "store_chunks": 1660,
+          "stored_bytes": 860360,
+          "stored_over_logical": 0.264
+        },
+        "id": "E1",
+        "ms": 243,
+        "status": "pass",
+        "title": "dedup verified by content equality"
+      },
+      "E2": {
+        "evidence": {
+          "bytes_verified": 74752,
+          "chunk_lists_equal": true,
+          "claim": "the journal alone reconstructs the session's committed state (paths, sizes, chunk lists), and the bytes match the scripted ops",
+          "journal_records": 59,
+          "manifest_entries": 34,
+          "mismatches": 0,
+          "model_entries": 34,
+          "ops_replayed": 56,
+          "paths_match": true,
+          "sizes_equal": true
+        },
+        "id": "E2",
+        "ms": 12,
+        "status": "pass",
+        "title": "replay of (open + ops) reconstructs a session exactly"
+      },
+      "E3": {
+        "evidence": {
+          "base_files_verified": 3,
+          "base_mismatches": 0,
+          "claim": "the drop journaled, the session count returned, the base layer's references stayed valid, and the uncommitted overlay is invisible",
+          "drop_record": {
+            "bytes": 0,
+            "chunks": [],
+            "op": "drop",
+            "path": "",
+            "seq": 6,
+            "session": "s-c6a1cf71-0019",
+            "ts": 1798628822897
+          },
+          "drop_record_found": true,
+          "sessions_open_after_drop": 0,
+          "sessions_open_before_drop": 1,
+          "uncommitted_invisible": true
+        },
+        "id": "E3",
+        "ms": 14,
+        "status": "pass",
+        "title": "drop releases everything (journal record, overlay, references)"
+      },
+      "E4": {
+        "evidence": {
+          "bytes_verified": 9502720,
+          "child_batches_done": 115,
+          "claim": "every published manifest materializes byte-exact after the kill, the journal never shows a committed publish whose data is missing (publish precedes record), and the recovered store accepts new durable writes",
+          "commit_records_at_most_manifests": true,
+          "crash_model": "SIGKILL of the writer process mid-write (process kill; page cache survives, so this proves recovery and ordering, not power loss; the metadata publish page-cache window is the documented known gap)",
+          "files_verified": 2320,
+          "journal_commit_records": 116,
+          "journal_records": 3248,
+          "journal_write_records": 2668,
+          "kill_after_ms": 2000,
+          "manifests_on_disk": 116,
+          "manifests_verified": 116,
+          "mismatches": 0,
+          "post_crash_write_roundtrip": true,
+          "raw_journal_bytes": 1754268,
+          "torn_tail_bytes": 0
+        },
+        "id": "E4",
+        "ms": 2527,
+        "status": "pass",
+        "title": "crash consistency: kill the writer mid-write, reopen, prove the durability point"
+      },
+      "E5": {
+        "evidence": {
+          "budget_bytes": 524288,
+          "claim": "resident bytes never exceeded the budget across the sweep and eviction was real (demotion to disk, never loss)",
+          "evictions": 2240,
+          "peak_ram_bytes": 524288,
+          "reads": 192,
+          "violations": 0,
+          "working_set_bytes": 6291456,
+          "working_set_files": 96
+        },
+        "id": "E5",
+        "ms": 73,
+        "status": "pass",
+        "title": "the RAM tier caps exactly at budget"
+      }
+    },
+    "summary": {
+      "failed": 0,
+      "passed": 5
+    }
+  },
+  "honesty_labels": {
+    "tokens_per_bus_message": {
+      "label": "arithmetic",
+      "note": "the payload never enters a prompt",
+      "value": 0
+    },
+    "vocabulary": [
+      "measured",
+      "replayed",
+      "published",
+      "estimated",
+      "arithmetic"
+    ],
+    "words_in_prompt_alternative_per_16kib_message": {
+      "label": "estimated",
+      "note": "estimated at 4 chars/token",
+      "value": 4096
+    }
+  },
+  "meta": {
+    "commit_sha": "d7798d85c5725d5f05fa3e6f8b439afcd368b0b6",
+    "host": {
+      "arch": "arm64",
+      "cores": 15,
+      "cpu": "Apple M5 Pro",
+      "hostname": "mac.lan",
+      "label": "measured",
+      "mem_bytes": 25769803776,
+      "os": "macOS 27.2",
+      "toolchain": "rustc 1.99.0 (b940084d7 2026-09-28)"
+    },
+    "loss_lane_toggles": {
+      "drop_par_sync": {
+        "env": "NODUSFS_DROP_PAR_SYNC",
+        "on": true
+      },
+      "drop_skip_clean": {
+        "env": "NODUSFS_DROP_SKIP_CLEAN",
+        "on": true
+      },
+      "hw_sha256": {
+        "env": "NODUSFS_HW_SHA",
+        "on": true
+      },
+      "large_chunk_regime": {
+        "env": "NODUSFS_LARGE_CHUNK_REGIME",
+        "on": true
+      },
+      "legacy_stat_scan": {
+        "env": "NODUSFS_LEGACY_STAT",
+        "on": false
+      },
+      "materialize_par": {
+        "env": "NODUSFS_MATERIALIZE_PAR",
+        "on": true
+      },
+      "parallel_pipeline": {
+        "env": "NODUSFS_PAR_PIPELINE",
+        "on": true
+      },
+      "read_par_copy": {
+        "env": "NODUSFS_READ_PAR_COPY",
+        "on": true
+      },
+      "seg_mmap_tail": {
+        "env": "NODUSFS_SEG_MMAP",
+        "on": false
+      },
+      "worker_cores": 15
+    },
+    "notes": [
+      "cold-page cache control on macOS requires root; the cold-open context row is a fresh-store first open, the paired rows are the warm steady-state regime",
+      "du rows measure apparent block usage; a clone's shared blocks may not show once",
+      "NodusFS v0/v1 is a purpose-shaped store, not a drop-in mount: unsupported cells carry stated reasons, never invented numbers",
+      "zero paid API spend; local-first CI via make verify"
+    ],
+    "order_rule": "alternating same-window pairs: pair 0 runs the baseline first, pair 1 NodusFS first, and so on; both sides of a pair run back to back",
+    "pairs": 4,
+    "pairs_override": 4,
+    "partial_run": {
+      "note": "toggle-attribution run: a filtered workload set with the full protocol (alternating same-window pairs, ambient per pair, gates run); not the publishable battery and never a README row",
+      "only": [
+        "W_LARGE_SEQ_WRITE"
+      ]
+    },
+    "run_kind": "full",
+    "scale": {
+      "append_files": 5000,
+      "big_tree_files": 2000,
+      "boot_opens_per_run": 10,
+      "bus_rounds_per_pair": 100,
+      "crash_window_ms": 2000,
+      "ctx_iters": 400,
+      "dedup_sessions": 8,
+      "growing_appends": 2400,
+      "kind": "full",
+      "large_seq_bytes": 268435456,
+      "materialize_ops_per_run": 2,
+      "pairs": 4,
+      "publish_scaling_ns": [
+        2,
+        4,
+        8,
+        16
+      ],
+      "scaling_msgs_per_writer": 25,
+      "scaling_reps": 3,
+      "small_writes": 5000,
+      "teardown_sessions_per_run": 8,
+      "transcripts_per_session": 200
+    },
+    "scale_note": "full scale: the publishable campaign",
+    "toolchain": "rustc 1.99.0 (b940084d7 2026-09-28)",
+    "ts_epoch_ms": 1798628827813,
+    "ts_iso": "2026-12-30T11:07:07Z",
+    "warmup_rule": "one untimed warmup run per side per workload before the timed pairs; fixtures are built before the timed window; content seeds are pair-scoped so no run dedups against an earlier run inside the store",
+    "worktree_dirty": true,
+    "write_path": {
+      "append_path": "tail",
+      "group_commit": true
+    }
+  },
+  "schema": "nodusfs-eval/1",
+  "timing": {
+    "W_LARGE_SEQ_WRITE": {
+      "gate_status": "pass",
+      "gates": [
+        "E1"
+      ],
+      "metric": "time_per_op",
+      "order_rule": "alternating same-window pairs: pair 0 runs the baseline first, pair 1 NodusFS first, and so on; both sides of a pair run back to back",
+      "pairs": 4,
+      "rows": [
+        {
+          "ambient": [
+            {
+              "label": "measured",
+              "load_15m": 2.53,
+              "load_1m": 1.94,
+              "load_5m": 2.0,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 1.94 2.00 2.53 }",
+              "rss_kb": 391008,
+              "swap": "vm.swapusage: total = 10240.00M  used = 9132.81M  free = 1107.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 2.53,
+              "load_1m": 1.94,
+              "load_5m": 2.0,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 1.94 2.00 2.53 }",
+              "rss_kb": 1063664,
+              "swap": "vm.swapusage: total = 10240.00M  used = 9132.81M  free = 1107.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 2.53,
+              "load_1m": 1.94,
+              "load_5m": 2.0,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 1.94 2.00 2.53 }",
+              "rss_kb": 1189744,
+              "swap": "vm.swapusage: total = 10240.00M  used = 9132.81M  free = 1107.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 2.53,
+              "load_1m": 1.94,
+              "load_5m": 2.0,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 1.94 2.00 2.53 }",
+              "rss_kb": 1237712,
+              "swap": "vm.swapusage: total = 10240.00M  used = 9132.81M  free = 1107.19M  (encrypted)"
+            }
+          ],
+          "baseline": "apfs",
+          "baseline_op": "std::fs::write of the whole buffer, one call",
+          "baseline_stats": {
+            "max_us": 24287.38,
+            "median_us": 20387.29,
+            "min_us": 18481.67,
+            "n": 4,
+            "ops_per_s": 47.9,
+            "p95_us": 24287.38
+          },
+          "baseline_title": "APFS: the device's root volume (the general-purpose filesystem row)",
+          "caveat": null,
+          "gate_status": "pass",
+          "gates": [
+            "E1"
+          ],
+          "label": "measured",
+          "nodusfs": {
+            "max_us": 90889.29,
+            "median_us": 57998.27,
+            "min_us": 37438.21,
+            "n": 4,
+            "ops_per_s": 16.4,
+            "p95_us": 90889.29
+          },
+          "nodusfs_op": "AgentView::write of the whole buffer through the content-addressed store (chunked, compressed, deduped; journal off for this row so the FS cost is isolated)",
+          "pair_medians_us": [
+            {
+              "baseline_us": 19695.42,
+              "nodusfs_us": 90889.29,
+              "pair": 0
+            },
+            {
+              "baseline_us": 21079.17,
+              "nodusfs_us": 76116.96,
+              "pair": 1
+            },
+            {
+              "baseline_us": 24287.38,
+              "nodusfs_us": 39879.58,
+              "pair": 2
+            },
+            {
+              "baseline_us": 18481.67,
+              "nodusfs_us": 37438.21,
+              "pair": 3
+            }
+          ],
+          "ratio_direction": "baseline_median / nodusfs_median; above 1 means NodusFS faster",
+          "same_window_ratio": 0.352
+        },
+        {
+          "ambient": [
+            {
+              "label": "measured",
+              "load_15m": 2.53,
+              "load_1m": 1.94,
+              "load_5m": 2.0,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 1.94 2.00 2.53 }",
+              "rss_kb": 391008,
+              "swap": "vm.swapusage: total = 10240.00M  used = 9132.81M  free = 1107.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 2.53,
+              "load_1m": 1.94,
+              "load_5m": 2.0,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 1.94 2.00 2.53 }",
+              "rss_kb": 1063664,
+              "swap": "vm.swapusage: total = 10240.00M  used = 9132.81M  free = 1107.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 2.53,
+              "load_1m": 1.94,
+              "load_5m": 2.0,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 1.94 2.00 2.53 }",
+              "rss_kb": 1189744,
+              "swap": "vm.swapusage: total = 10240.00M  used = 9132.81M  free = 1107.19M  (encrypted)"
+            },
+            {
+              "label": "measured",
+              "load_15m": 2.53,
+              "load_1m": 1.94,
+              "load_5m": 2.0,
+              "load_sample": "sysctl vm.loadavg: vm.loadavg: { 1.94 2.00 2.53 }",
+              "rss_kb": 1237712,
+              "swap": "vm.swapusage: total = 10240.00M  used = 9132.81M  free = 1107.19M  (encrypted)"
+            }
+          ],
+          "baseline": "tmpfs",
+          "baseline_op": "std::fs::write of the whole buffer onto the RAM disk",
+          "baseline_stats": {
+            "max_us": 24540.67,
+            "median_us": 18292.54,
+            "min_us": 17295.79,
+            "n": 4,
+            "ops_per_s": 51.0,
+            "p95_us": 24540.67
+          },
+          "baseline_title": "tmpfs: a user-level RAM disk (hdiutil ram:// on macOS, /dev/shm on Linux); volatile, not durable, not deduped",
+          "caveat": null,
+          "gate_status": "pass",
+          "gates": [
+            "E1"
+          ],
+          "label": "measured",
+          "nodusfs": {
+            "max_us": 90889.29,
+            "median_us": 57998.27,
+            "min_us": 37438.21,
+            "n": 4,
+            "ops_per_s": 16.4,
+            "p95_us": 90889.29
+          },
+          "nodusfs_op": "AgentView::write of the whole buffer through the content-addressed store (chunked, compressed, deduped; journal off for this row so the FS cost is isolated)",
+          "pair_medians_us": [
+            {
+              "baseline_us": 17880.83,
+              "nodusfs_us": 90889.29,
+              "pair": 0
+            },
+            {
+              "baseline_us": 24540.67,
+              "nodusfs_us": 76116.96,
+              "pair": 1
+            },
+            {
+              "baseline_us": 18704.25,
+              "nodusfs_us": 39879.58,
+              "pair": 2
+            },
+            {
+              "baseline_us": 17295.79,
+              "nodusfs_us": 37438.21,
+              "pair": 3
+            }
+          ],
+          "ratio_direction": "baseline_median / nodusfs_median; above 1 means NodusFS faster",
+          "same_window_ratio": 0.315
+        }
+      ],
+      "sides": [
+        {
+          "baseline": "apfs",
+          "family": "fs",
+          "status": "measured"
+        },
+        {
+          "baseline": "tmpfs",
+          "family": "fs",
+          "status": "measured"
+        },
+        {
+          "baseline": "git_worktree",
+          "family": "git",
+          "reason": "after the materialization lands, reads and writes are the underlying volume's rows (the apfs row carries them); this flow adds no distinct file-op path",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "git_clone_shared",
+          "family": "git",
+          "reason": "after the materialization lands, reads and writes are the underlying volume's rows (the apfs row carries them); this flow adds no distinct file-op path",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "cp_r",
+          "family": "copy",
+          "reason": "after the materialization lands, reads and writes are the underlying volume's rows (the apfs row carries them); this flow adds no distinct file-op path",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "cp_c",
+          "family": "copy",
+          "reason": "after the materialization lands, reads and writes are the underlying volume's rows (the apfs row carries them); this flow adds no distinct file-op path",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "journal_on",
+          "family": "control",
+          "reason": "this control exists to isolate the journal's cost on the write paths; the other rows are the apfs/tmpfs/copy/git set",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "journal_off",
+          "family": "control",
+          "reason": "this control exists to isolate the journal's cost on the write paths; the other rows are the apfs/tmpfs/copy/git set",
+          "status": "not_applicable"
+        },
+        {
+          "baseline": "uds_echo",
+          "family": "control",
+          "reason": "this control exists to price the bus row's transport floor; every other op is carried by the filesystem rows",
+          "status": "not_applicable"
+        }
+      ],
+      "subject_op": "AgentView::write of the whole large buffer",
+      "title": "large-file sequential write throughput (the known general-FS win, kept in)",
+      "wall_s": 2.1,
+      "warmup_rule": "one untimed warmup run per side per workload before the timed pairs; fixtures are built before the timed window; content seeds are pair-scoped so no run dedups against an earlier run inside the store",
+      "workload": "W_LARGE_SEQ_WRITE"
+    }
+  }
+}
