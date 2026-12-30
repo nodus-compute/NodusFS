@@ -20,6 +20,8 @@ pub mod layer;
 #[cfg(all(target_os = "linux", feature = "mount"))]
 pub mod mount;
 pub mod net;
+pub mod pack;
+pub mod pack_net;
 pub mod posix;
 pub mod segments;
 pub mod session;
