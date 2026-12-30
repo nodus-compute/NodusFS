@@ -7,7 +7,7 @@ Summary: [README](../README.md). Method: [eval.md](eval.md).
 
 Charts from the committed receipts, plotted directly: the device of record
 is the MacBook Pro (arm64, Apple M5, 10 cores, 16 GB); the Linux-lane and
-smolvm rows are measured in VMs on the Factory Mac mini and labeled per
+smolvm rows are measured in VMs on the Mac mini and labeled per
 machine, never merged into the MacBook Pro rows. The large-file and
 small-write rows come from the loss-lane pass's receipts
 (bench/results/loss-lanes/): the attribution ladder and the fresh full
@@ -16,7 +16,7 @@ named in the captions, not drawn.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/hero-boot-vs-materialization-dark.svg">
-  <img src="assets/hero-boot-vs-materialization.svg" alt="Measured. Device of record: MacBook Pro. Session boot (log) vs checkout-equivalent materialization (log): NodusFS is the blue point in the fast corner, every measured baseline is gray, and the ext4, overlayfs, JuiceFS, and smolvm rows are VM lanes on the Factory Mac mini, labeled per machine. Boot is the op that opens a session: COW view open, the checkout op for the git and cp rows, open plus stat for plain filesystems.">
+  <img src="assets/hero-boot-vs-materialization.svg" alt="Measured. Device of record: MacBook Pro. Session boot (log) vs checkout-equivalent materialization (log): NodusFS is the blue point in the fast corner, every measured baseline is gray, and the ext4, overlayfs, JuiceFS, and smolvm rows are VM lanes on the Mac mini, labeled per machine. Boot is the op that opens a session: COW view open, the checkout op for the git and cp rows, open plus stat for plain filesystems.">
 </picture>
 
 *Wins both axes at the refreshed eval window: 3.47x faster to open a session than tmpfs, 10,883x faster than git worktree add, and 1.65x faster to materialize than `cp -c`.*
@@ -313,7 +313,7 @@ journal, not from other processes' live sessions.
   0.89-0.95x of it after the loss-lane pass; the residual is the journal
   flush, declined with the measured reason.
 - **The Linux-class rows are now measured where a VM lane could run them**:
-  ext4, overlayfs, and JuiceFS 1.4.2 (FUSE) in a colima VM on the Factory
+  ext4, overlayfs, and JuiceFS 1.4.2 (FUSE) in a colima VM on the 
   Mac mini, plus smolvm branchable-disk and virtiofs host-mount rows, all
   labeled per machine and never merged into the MacBook Pro rows. ZFS/btrfs
   snapshots/clones, Archil, and native-device Linux runs remain
@@ -382,7 +382,7 @@ discipline (every lever is a runtime toggle the receipts record:
 `NODUSFS_MATERIALIZE_PAR`; dedup bytes stay identical in every shape;
 the durability ordering is unchanged).
 
-The floor, re-measured (MacBook + Factory Mac mini; honesty label:
+The floor, re-measured (MacBook + Mac mini; honesty label:
 measured):
 
 - The cost inside a large buffered `fs::write` is dominated by macOS's

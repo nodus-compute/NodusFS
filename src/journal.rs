@@ -1,9 +1,9 @@
-// Copyright (c) 2026 Pranav Varshney and Nodus Factory contributors
+// Copyright (c) 2026 Pranav Varshney and NodusFS contributors
 // SPDX-License-Identifier: Apache-2.0
 
 //! The provenance journal: append-only JSONL, one record per session op,
-//! replayable into a session's overlay state, tieable to relay receipts via
-//! `receipt_seq`. Same durability contract as the receipt log: LineWriter
+//! replayable into a session's overlay state, tieable to external receipts via
+//! `receipt_seq`. Durability contract: LineWriter
 //! flush per record, fsync on commit/drop, torn tail dropped on replay.
 
 use crate::FsError;
@@ -51,7 +51,7 @@ impl Journal {
     }
 
     /// Replay: parse every complete line, skipping a torn tail (last line
-    /// without `\n`) — the same contract the relay receipt log keeps.
+    /// without `\n`) — the journal's durability contract.
     pub fn replay(path: &Path) -> Result<Vec<serde_json::Value>, FsError> {
         if !path.exists() {
             return Ok(Vec::new());

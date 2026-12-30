@@ -26,7 +26,7 @@ Both `make eval` and `make eval-smoke` write:
 - `bench/results/eval-report.md`: generated from that JSON. Never hand-edit
   it; regenerate instead (`make eval-report`).
 
-The toolchain is pinned by rust-toolchain.toml and recorded in every results JSON's machine block, so receipts do not drift between toolchains. A campaign runs on a quiet machine, one at a time (the standing crew rule).
+The toolchain is pinned by rust-toolchain.toml and recorded in every results JSON's machine block, so receipts do not drift between toolchains. A campaign runs on a quiet machine, one at a time.
 `--pairs` below 4 is refused: the statistical protocol is the product.
 
 ## The protocol, stated plainly
