@@ -137,8 +137,7 @@ pub trait AgentFs {
     /// Import a real directory tree (e.g. a git worktree) as a new layer.
     fn seal_snapshot(&self, root: &Path) -> Result<LayerId, FsError>;
     /// Export a layer back to a real directory (checkout-equivalent).
-    fn materialize(&self, layer: LayerId, dest: &Path) -> Result<(), FsError>;
-    fn open_layer(&self, layer: LayerId) -> Result<LayerReader, FsError>;
+    fn materialize(&self, layer: LayerId, dest: &Path) -> Result<(), FsError>;    fn open_layer(&self, layer: LayerId) -> Result<LayerReader, FsError>;
     fn stats(&self) -> StoreStats;
 }
 ```
@@ -168,11 +167,61 @@ labels the UDS path separately.
   hashed and looked up first. The per-chunk legacy `objects/` stat is
   skipped on stores that never carried v0 objects (`NODUSFS_LEGACY_STAT=1`
   forces the scan); reads above 8 chunks fetch through the same worker
-  pool with the ordered copy once at the end.
-- Manifest object: JSON
-  `{"layer":"<hex>","entries":[{"path":..,"chunks":["<hex>"],"size":n,"mode":m}]}`
+  pool with the ordered copy once at the end. The read path's final
+  ordered copy of a large read runs across the same worker pool
+  (`NODUSFS_READ_PAR_COPY=0` restores the serial extend for
+  attribution): the copy is the read lane's floor once the chunks are
+  fetched, and the parallel form measured the q3 tail down from 17.8 to
+  6.65 ms with the median ~20% ahead (interleaved pool, n=36 per shape). **Mapped segment tail (Dec
+  30 second-hunt pass):** the tail segment's frames land by memcpy into a
+  shared mapping (`NODUSFS_SEG_MMAP=0` restores the buffered shape for
+  attribution). The file is reserved one window past the last written
+  byte so consecutive batches ride one mapping; the reserved length is
+  part of the write, so the tail's fdatasync at any durability point
+  makes written frames durable exactly as the buffered shape's did
+  (mapped dirty pages flush with the same syscall that flushed buffered
+  page cache). The roll truncates the reserve before its sync (a shrink
+  under a live mapping is a SIGBUS), and the frame scan at open treats a
+  zero payload length as the reserve or a torn tail and truncates to the
+  last full frame, so a crash inside the window recovers exactly the
+  buffered shape's state (unit-tested; the rolled segment's on-disk
+  bytes are unit-tested identical to the buffered writer's). The
+  measured effect: the write op stops paying macOS dirty-page pacing
+  inside each append syscall; the pacing bill is conserved at the
+  durability point, where the contract already pays it.
+- Manifest object: JSON `{"layer":"<hex>","entries":[{"path":..,"chunks":["<hex>"],"size":n,"mode":m}]}`
   stored in `layers/<hex>.json`; `LayerId` = SHA-256 of the canonical manifest
   bytes.
+- **Materialization (Dec 30 second-hunt pass):** `materialize_layer`
+  creates the parents serially and sorted, then writes the entries across
+  the same scoped worker pool as the write path (`NODUSFS_MATERIALIZE_PAR=0`
+  restores the serial shape for attribution; entries are independent paths,
+  so the writes have no ordering constraint between them). The additive
+  warm-session form is `materialize_delta(layer, base, dest)`: entries whose
+  chunk list or size differ from `base` are rewritten, base entries the
+  layer dropped are removed, and byte-identical entries (same chunk list =
+  same bytes by content addressing, so no re-hash of the destination) are
+  left exactly as they sit on disk. The receipt is
+  `DeltaStats { files_written, bytes_written, files_kept, files_removed }`:
+  what the checkout actually wrote. Measured on the W2 shape (2,000 x 6 KiB
+  base, a 30-file overlay): 3.3-6.0 ms against 57-61 ms for the full
+  materialize - the 10x lands on the warm-session checkout lane, the shape
+  a swarm actually produces (a small overlay on a big base).
+- **Producer-attested ingest (additive, opt-in, never the default).**
+  `put_attested(items)` takes each chunk's bytes with a producer-supplied
+  address (the digest the producer already computed under the store's cut
+  rule). The store verifies a sample (1 chunk in 256 is hashed for real),
+  byte-verifies every chunk it dedups against (memcmp with the stored
+  content, no hashing), repairs any lying claim to the content's true
+  address before any reference is taken, and distrusts the whole batch on
+  a failed sample (every chunk hashed). `NODUSFS_ATTEST_VERIFY=full`
+  hashes everything (the full contract, no speedup). The dedup contract
+  holds where it matters (address correctness): the checksum-carrying-
+  archive trade, priced at 1.24x on the ingest lane (the hash pass is
+  14.9 of 76.4 ms per 256 MiB at 8 threads) for producers that already
+  hashed. The store's returned addresses are its truth: where a claim was
+  wrong the corrected address comes back, so the caller's manifest always
+  matches the store.
 - Pack file (per layer, built lazily on first open): uncompressed
   concatenation of the layer's chunks + a footer index
   `(addr → offset,len)`; mmapped on open. Rebuilding a pack is idempotent,
@@ -322,6 +371,14 @@ lane)** rather than an invented number.
   compressor adds commit-latency coupling for headroom we did not need.
 - APFS wins raw large-file sequential throughput and any syscall-complete
   POSIX surface; NodusFS v0/v1 is a purpose-shaped store, not a drop-in mount.
+  The second hunt's deeper statement of this (Dec 30, measured): a large
+  buffered fs::write's apparent 6.3 GiB/s is macOS deferring writeback that
+  every fsync-bearing consumer pays; the store's floor under the durability
+  contract is the cohort-sync shape (2.1-2.5 GiB/s measured on this volume
+  before the sustained-write throttle clamps everything to ~0.5 GiB/s). The
+  write lane's 10x stays declined on that arithmetic, and the honest 10x
+  landed on the warm-session checkout lane instead (materialize_delta,
+  measured above).
 - The RAM tier costs real RSS; on a memory-starved box the hit rate per GB
   can be a bad trade; that is why W6 exists, so the trade is measured, not
   assumed.
