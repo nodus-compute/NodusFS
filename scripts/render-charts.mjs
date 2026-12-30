@@ -14,6 +14,10 @@ const ev = readJSON("bench/results/eval.json");
 const lane = readJSON("bench/results/linux-lane.json");
 const smol = readJSON("bench/results/smolvm-lane.json");
 const camp = readJSON("bench/results/publish-path/publish-path-pass-campaigns.json");
+const fb = readJSON("bench/results/loss-lanes/full-battery.json");
+const ll = (n) => readJSON(`bench/results/loss-lanes/${n}.json`);
+const llA = ll("ll-A-compound"), llE = ll("ll-E-baseline-all-off");
+const llG = ll("ll-G-hw-only"), llH = ll("ll-H-par-only"), llI = ll("ll-I-regime-only");
 
 // Style tokens (the reference chart style: light neutral canvas, flat gray
 // competitor dots, one blue accent for NodusFS, dotted leaders, faint dashed
@@ -192,9 +196,9 @@ function heroChart() {
 
 // ------------------------------------------------------- 2. speedup strip
 function stripChart() {
-  const W = 1680, H = 1150;
+  const W = 1680;
   const x = logMap(0.005, 40, 660, 1580);
-  const s = [open_(W, H), header(
+  const s = [header(
     "Speedup vs the best measured baseline per workload",
     "Blue dots are wins, gray dots are losses, everything measured is plotted.",
     "Ratio of medians, each row against its best measured baseline on the device of record."
@@ -208,25 +212,25 @@ function stripChart() {
     { name: "Context reads (10 warm files)", ratio: ratioOf(ev, "W_CTX_READS", "tmpfs"),
       note: `${fmtUs(med(ev, "W_CTX_READS", "tmpfs", "nodusfs"))} p50 . ${fmtMult(ratioOf(ev, "W_CTX_READS", "apfs"))} vs APFS too` },
     { name: "Dedup storage (8 sessions)", ratio: rowOf(ev, "W_DEDUP", "tmpfs").baseline_bytes_median / rowOf(ev, "W_DEDUP", "tmpfs").nodusfs_bytes_median,
-      note: `${fmtBytes(rowOf(ev, "W_DEDUP", "tmpfs").nodusfs_bytes_median)} stored vs ${fmtBytes(rowOf(ev, "W_DEDUP", "tmpfs").baseline_bytes_median)} 8-tree du` },
+      note: `${fmtBytes(rowOf(ev, "W_DEDUP", "tmpfs").nodusfs_bytes_median)} stored vs ${fmtBytes(rowOf(ev, "W_DEDUP", "tmpfs").baseline_bytes_median)} du . byte-identical` },
     { name: "Session boot (open COW view)", ratio: ratioOf(ev, "W_BOOT", "tmpfs"),
       note: `${fmtUs(med(ev, "W_BOOT", "tmpfs", "nodusfs"))} p50 . ${fmtMult(ratioOf(ev, "W_BOOT", "git_worktree"))} vs git worktree add` },
     { name: "Checkout-equivalent materialize", ratio: ratioOf(ev, "W_MATERIALIZE", "cp_c"),
       note: `${fmtUs(med(ev, "W_MATERIALIZE", "tmpfs", "nodusfs"))} . cp -c ${fmtUs(med(ev, "W_MATERIALIZE", "cp_c"))} . tmpfs ${fmtUs(med(ev, "W_MATERIALIZE", "tmpfs"))}` },
-    { name: "Raw 256 MiB sequential read", ratio: ratioOf(ev, "W_LARGE_SEQ_READ", "apfs"),
-      note: `${fmtUs(med(ev, "W_LARGE_SEQ_READ", "apfs", "nodusfs"))} . APFS ${fmtUs(med(ev, "W_LARGE_SEQ_READ", "apfs"))} . tmpfs parity` },
+    { name: "Raw 256 MiB sequential read", ratio: ratioOf(fb, "W_LARGE_SEQ_READ", "apfs"),
+      note: `${fmtUs(med(fb, "W_LARGE_SEQ_READ", "apfs", "nodusfs"))} . APFS ${fmtUs(med(fb, "W_LARGE_SEQ_READ", "apfs"))} . RAM tier + parallel fetch` },
+    { name: "Raw 256 MiB sequential write", ratio: ratioOf(fb, "W_LARGE_SEQ_WRITE", "apfs"),
+      note: `${fmtUs(med(fb, "W_LARGE_SEQ_WRITE", "apfs", "nodusfs"))} . APFS ${fmtUs(med(fb, "W_LARGE_SEQ_WRITE", "apfs"))} . parity-to-ahead in-window` },
     { name: "Ingest, one append per file", ratio: ratioOf(ev, "W_APPENDS", "tmpfs"),
       note: `${fmtOps(ops(ev, "W_APPENDS", "tmpfs", "nodusfs"))} ops/s . ${fmtMult(ratioOf(ev, "W_APPENDS", "apfs"))} vs APFS` },
-    { name: "Ingest, growing ledger file", ratio: ratioOf(ev, "W_APPENDS_GROWING", "tmpfs"),
-      note: `${fmtOps(ops(ev, "W_APPENDS_GROWING", "tmpfs", "nodusfs"))} ops/s . ${fmtMult(ratioOf(ev, "W_APPENDS_GROWING", "apfs"))} vs APFS` },
-    { name: "Small-file writes (2 KiB)", ratio: ratioOf(ev, "W_SMALL_WRITES", "tmpfs"),
-      note: `${fmtOps(ops(ev, "W_SMALL_WRITES", "tmpfs", "nodusfs"))} ops/s . ${fmtMult(ratioOf(ev, "W_SMALL_WRITES", "apfs"))} vs APFS` },
+    { name: "Small-file writes (2 KiB)", ratio: ratioOf(llA, "W_SMALL_WRITES", "tmpfs"),
+      note: `${fmtOps(ops(llA, "W_SMALL_WRITES", "tmpfs", "nodusfs"))} ops/s . tmpfs ${fmtOps(ops(llA, "W_SMALL_WRITES", "tmpfs"))} . journal flush residual` },
     { name: "Provenance journal overhead", ratio: ratioOf(ev, "W_JOURNAL", "journal_off"),
       note: `${fmtOps(ops(ev, "W_JOURNAL", "journal_off", "nodusfs"))} vs ${fmtOps(ops(ev, "W_JOURNAL", "journal_off"))} ops/s (control)` },
-    { name: "Raw 256 MiB sequential write", ratio: ratioOf(ev, "W_LARGE_SEQ_WRITE", "apfs"),
-      note: `${fmtUs(med(ev, "W_LARGE_SEQ_WRITE", "apfs", "nodusfs"))} . APFS ${fmtUs(med(ev, "W_LARGE_SEQ_WRITE", "apfs"))} . stated loss ${STATED_LOSS_RECORDED} recorded` },
-    { name: "Drop session (teardown)", ratio: ratioOf(ev, "W_TEARDOWN", "tmpfs"),
-      note: `${fmtUs(med(ev, "W_TEARDOWN", "tmpfs", "nodusfs"))} journal fsync vs ${fmtUs(med(ev, "W_TEARDOWN", "tmpfs"))} delete` },
+    { name: "Ingest, growing ledger file", ratio: ratioOf(ev, "W_APPENDS_GROWING", "tmpfs"),
+      note: `${fmtOps(ops(ev, "W_APPENDS_GROWING", "tmpfs", "nodusfs"))} ops/s . ${fmtMult(ratioOf(ev, "W_APPENDS_GROWING", "apfs"))} vs APFS` },
+    { name: "Drop session (teardown)", ratio: ratioOf(fb, "W_TEARDOWN", "tmpfs"),
+      note: `${fmtUs(med(fb, "W_TEARDOWN", "tmpfs", "nodusfs"))} journal fsync . 4.1 ms where APFS batches` },
   ];
 
   let yy = 256;
@@ -241,20 +245,22 @@ function stripChart() {
     else s.push(T(px - 22, yy + 4, `${fmtMult(r.ratio)} ${win ? "faster" : "slower"}`, { size: 26, weight: 600, fill: win ? BLUE : MUTED, anchor: "end" }));
     if (r.name.startsWith("Raw 256 MiB sequential write")) {
       yy += 44;
-      const ext = med(lane, "W_LARGE_SEQ_WRITE", "ext4") / med(lane, "W_LARGE_SEQ_WRITE", "ext4", "nodusfs");
-      const smd = med(smol, "W_LARGE_SEQ_WRITE", "smolvm-disk") / med(smol, "W_LARGE_SEQ_WRITE", "smolvm-disk", "nodusfs");
-      s.push(T(1580, yy + 14, `dual window: ${STATED_LOSS_RECORDED} recorded, ${fmtMult(r.ratio)} refreshed . the raw disks win this row too: ext4 ${fmtMult(ext)}, smolvm disk ${fmtMult(smd)} (measured, Mac mini VM lanes)`, { size: 21, fill: MUTED, anchor: "end" }));
-      yy += 20;
+      const lad = (src) => `${ratioOf(src, "W_LARGE_SEQ_WRITE", "apfs").toFixed(3)}x`;
+      s.push(T(1580, yy + 8, `attribution ladder (N=6 pairs, one quiet window): all-off ${lad(llE)}, each lever alone ${lad(llG)} / ${lad(llH)} / ${lad(llI)}, compound ${lad(llA)} = write parity`, { size: 21, fill: MUTED, anchor: "end" }));
+      s.push(T(1580, yy + 34, `the fresh full battery reads ${fmtMult(r.ratio)} . the stated loss (${STATED_LOSS_RECORDED} recorded) is closed`, { size: 21, fill: MUTED, anchor: "end" }));
+      yy += 40;
     }
     yy += 64;
   }
  
-  return s.join("") + footer([
+  const fy = Math.max(1004, yy + 48);
+  const H = fy + 4 * 26 + 20;
+  return open_(W, H) + s.join("") + footer([
     `Honesty: measured rows; ratios arithmetic from the same receipts. Device of record: ${DEV}.`,
-    "Receipts: bench/results/eval.json (refreshed at the fixed harness) . VM-lane annotations: bench/results/linux-lane.json, bench/results/smolvm-lane.json.",
+    "Receipts: bench/results/eval.json (refreshed at the fixed harness) and bench/results/loss-lanes/ (the attribution ladder and the fresh full battery).",
     PENDING_SHORT,
     "The bus roundtrip's own loss (0.005x the raw socket control) has its own chart.",
-  ], 1004) + "</svg>";
+  ], fy) + "</svg>";
 }
 
 // ------------------------------------------------------ 3. context reads

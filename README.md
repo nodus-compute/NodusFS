@@ -74,20 +74,23 @@ sidecar seam shape as the Nodus Factory engine, plus a thin Rust client.
 Charts from the committed receipts, plotted directly: the device of record
 is the MacBook Pro (arm64, Apple M5, 10 cores, 16 GB); the Linux-lane and
 smolvm rows are measured in VMs on the Factory Mac mini and labeled per
-machine, never merged into the MacBook Pro rows. Nothing unmeasured is
-plotted as a point; pending baselines are named in the captions, not drawn.
+machine, never merged into the MacBook Pro rows. The large-file and
+small-write rows come from the loss-lane pass's receipts
+(bench/results/loss-lanes/): the attribution ladder and the fresh full
+battery. Nothing unmeasured is plotted as a point; pending baselines are
+named in the captions, not drawn.
 
 ![Measured. Device of record: MacBook Pro. Session boot (log) vs checkout-equivalent materialization (log): NodusFS is the blue point in the fast corner, every measured baseline is gray, and the ext4, overlayfs, JuiceFS, and smolvm rows are VM lanes on the Factory Mac mini, labeled per machine. Boot is the op that opens a session: COW view open, the checkout op for the git and cp rows, open plus stat for plain filesystems.](docs/assets/hero-boot-vs-materialization.svg)
 
-*Wins both axes at the refreshed eval window: 3.47x faster to open a session than tmpfs, 10,883x faster than git worktree add, and 1.65x faster to materialize than `cp -c`; on the colima lane's own pair, JuiceFS 1.4.2 is 48x slower to materialize and 18x slower to boot.*
+*Wins both axes at the refreshed eval window: 3.47x faster to open a session than tmpfs, 10,883x faster than git worktree add, and 1.65x faster to materialize than `cp -c`.*
 
 ![Measured. Device of record: MacBook Pro; the ext4, overlayfs, and JuiceFS rows are the Mac mini's colima lane, labeled per machine. Context read p50, log scale.](docs/assets/context-read-latency.svg)
 
 *Context reads: 460 ns p50 at the refreshed window, 13.5x faster than tmpfs and 18.5x faster than APFS; the colima lane's own pair reads 3.44x over ext4 and 204x over JuiceFS 1.4.2.*
 
-![Measured rows; ratios arithmetic. Eleven measured workload ratios, each against its best measured baseline on the device of record; losses plot left of parity in gray, and the Mac mini VM lanes' raw-disk rows are annotated.](docs/assets/speedup-ratio-strip.svg)
+![Measured rows; ratios arithmetic. Eleven measured workload ratios, each against its best measured baseline on the device of record; losses plot left of parity in gray, and the large-file rows carry the loss-lane pass's attribution ladder.](docs/assets/speedup-ratio-strip.svg)
 
-*Six of eleven measured ratios favor NodusFS; the five honest losses stay visible in gray, led by raw 256 MiB sequential write: 0.256x APFS in the recorded window, 0.41x in the refreshed window, where the raw disks win too (ext4 0.054x, smolvm disk 0.031x, measured).*
+*Seven of eleven measured ratios favor NodusFS; the four honest losses stay visible in gray (growing-file ingest, small writes, the journal-overhead control, and teardown). The large-file rows closed their losses this pass: sequential write is parity-to-ahead (0.993x ladder compound, 1.267x in the fresh full battery, dual-window labeled) and sequential read is 3.17x on the RAM tier and the parallel fetch.*
 
 ![Measured. Device of record: MacBook Pro. Bus roundtrip p50 and p95 against a raw UDS socket echo, log scale.](docs/assets/bus-roundtrip.svg)
 
