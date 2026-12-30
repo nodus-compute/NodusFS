@@ -74,7 +74,18 @@ chunks was listed here at v0 and has since landed: §13.)
 - **Chunk store.** Files split into 64 KiB chunks (fixed cut in v0; CDC is a
   v1 note), each addressed by SHA-256 of its *uncompressed* bytes, stored
   zstd-3 compressed at `objects/<ab>/<addr>.nkz`. Identical chunks across
-  every session and layer dedup by construction.
+  every session and layer dedup by construction. **Large-file regime (Dec
+  29 loss-lane pass):** files at or above 8 MiB cut at 1 MiB
+  (`NODUSFS_LARGE_CHUNK_REGIME=0` restores the old rule for attribution).
+  Boundaries are a write-time cut only: a reader assembles whatever chunk
+  list a manifest or journal record carries, so files written under any
+  prior rule read back unchanged, and an appended file's chunk list
+  legitimately mixes boundary sizes (1 MiB prefix chunks + len/8 tail
+  chunks). SHA-256 runs through CommonCrypto on Apple Silicon
+  (`NODUSFS_HW_SHA=0` forces the portable path): the crypto-extension
+  dispatch measures ~5x the portable sha2 path on this device and the two
+  agree byte for byte (unit-tested), so content addressing is identical
+  whichever way a build runs.
 - **Layers.** An immutable snapshot: a manifest object (sorted
   path → chunk list + per-entry size/mtime) whose hash is the `LayerId`.
   Committing a session seals its overlay into a new layer; nothing inside a
@@ -148,7 +159,16 @@ labels the UDS path separately.
   the measured ~10× small-file-write loss). A crashed tail is recovered by
   scanning the frames (index self-heals); the per-segment index file is an
   optimization, never a correctness requirement. v0's per-chunk `objects/`
-  layout remains readable as a fallback.
+  layout remains readable as a fallback. **Parallel write pipeline (Dec 29
+  loss-lane pass):** batches above 8 chunks and 256 KiB hash and compress
+  across a scoped worker pool (`NODUSFS_PAR_PIPELINE=0` restores the
+  sequential shape for attribution), encode complete frames outside the
+  segments lock (no whole-batch concat copy), and take the freshness check
+  before any compression work: dedup stays by construction, every chunk is
+  hashed and looked up first. The per-chunk legacy `objects/` stat is
+  skipped on stores that never carried v0 objects (`NODUSFS_LEGACY_STAT=1`
+  forces the scan); reads above 8 chunks fetch through the same worker
+  pool with the ordered copy once at the end.
 - Manifest object: JSON
   `{"layer":"<hex>","entries":[{"path":..,"chunks":["<hex>"],"size":n,"mode":m}]}`
   stored in `layers/<hex>.json`; `LayerId` = SHA-256 of the canonical manifest
@@ -194,6 +214,22 @@ labels the UDS path separately.
   documented known gap, and the same-window A/B priced two added metadata
   fdatasyncs at ~8 ms per publish, so the gap is stated rather than paid
   for on the hot path.
+- **Drop (teardown) durability, restated (Dec 29 loss-lane pass).** A drop
+  makes two things durable, in two files, and the two durability points
+  now run **concurrently** (the segment tail's fdatasync and the journal's
+  drop record + fdatasync; `NODUSFS_DROP_PAR_SYNC=0` restores the serial
+  shape for attribution). Segment-before-journal ordering is required at
+  a commit (the manifest publish must not precede its data) and is NOT
+  required at a drop: a dropped session holds no live references, so its
+  frames are either durable by the time drop() returns or re-creatable
+  garbage after a crash in the window between the two syncs (the gc
+  replay-needed rule never reaps a session without a drop record, and a
+  torn tail is truncated by the frame scan at reopen). What this buys:
+  the drop's two ~4 ms fdatasyncs stop serializing. The segment sync
+  itself is skipped outright when the store's unsynced-bytes counter is
+  zero (the last successful sync already covered every frame;
+  `NODUSFS_DROP_SKIP_CLEAN=0` forces it for attribution). A drop of a
+  journal-off store keeps its segment sync exactly as before.
 
 ## 6. Tiering policy (fill-RAM-with-cache, honestly priced)
 

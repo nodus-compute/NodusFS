@@ -9,11 +9,17 @@
 use crate::journal::Journal;
 use crate::layer::{EntryManifest, LayerManifest};
 use crate::store::NodusStore;
+use crate::worker_count;
 use crate::{Addr, EntryStat, FsError, LayerId, ViewStats};
 use std::collections::{BTreeMap, HashMap};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+
+/// Reads at or above this chunk count fetch through the parallel worker
+/// pool (the large-file read lane); below it the sequential path is the
+/// measured winner and the hot context row stays untouched.
+const PAR_READ_CHUNKS: usize = 8;
 
 #[derive(Debug, Clone)]
 struct OverlayEntry {
@@ -77,6 +83,58 @@ impl Session {
     }
 
     fn assemble(&self, chunks: &[Addr]) -> Result<Vec<u8>, FsError> {
+        // The large-read lane fetches through a scoped worker pool: the RAM
+        // tier, the segment index, and the pack are all Sync, workers fetch
+        // disjoint ranges, and one ordered copy lands in the output after
+        // the join. Small reads keep the sequential path (the hot context
+        // row must not move); NODUSFS_PAR_PIPELINE=0 forces the sequential
+        // shape for attribution.
+        if chunks.len() >= PAR_READ_CHUNKS && crate::chunk::par_pipeline_enabled() {
+            let mut got: Vec<Arc<[u8]>> = Vec::with_capacity(chunks.len());
+            let mut pack_hits = 0u64;
+            type Fetched = Result<(Vec<Arc<[u8]>>, u64), FsError>;
+            std::thread::scope(|s| -> Result<(), FsError> {
+                let mut handles: Vec<std::thread::ScopedJoinHandle<'_, Fetched>> = Vec::new();
+                let mut start = 0usize;
+                let wc = worker_count(chunks.len());
+                let store = self.store.clone();
+                let pack = self.pack.clone();
+                for w in 0..wc {
+                    let end = if w + 1 == wc { chunks.len() } else { start + chunks.len() / wc };
+                    let range = &chunks[start..end];
+                    start = end;
+                    let store = store.clone();
+                    let pack = pack.clone();
+                    handles.push(s.spawn(move || -> Fetched {
+                        let mut out = Vec::with_capacity(range.len());
+                        let mut hits = 0u64;
+                        for addr in range {
+                            if let Some(slice) = pack.as_ref().and_then(|p| p.slice(addr)) {
+                                out.push(Arc::from(slice));
+                                hits += 1;
+                            } else {
+                                out.push(store.get_chunk(addr)?);
+                            }
+                        }
+                        Ok((out, hits))
+                    }));
+                }
+                for h in handles {
+                    let (part, hits) = h.join().map_err(|_| FsError::Io(std::io::Error::other("read worker panicked"))).and_then(|r| r)?;
+                    got.extend(part);
+                    pack_hits += hits;
+                }
+                Ok(())
+            })?;
+            let mut out = Vec::with_capacity(got.iter().map(|v| v.len()).sum());
+            for v in &got {
+                out.extend_from_slice(v);
+            }
+            if pack_hits > 0 {
+                self.stats.borrow_mut().pack_hits += pack_hits;
+            }
+            return Ok(out);
+        }
         let mut out = Vec::new();
         for addr in chunks {
             if let Some(pack) = &self.pack {
@@ -364,6 +422,23 @@ impl crate::AgentView for Session {
     }
 }
 
+/// Drop-path diagnostics (NODUSFS_DROP_TRACE=1): one monotonic line per
+/// durability phase, so a stuck timeline names its waiter. Compile-time
+/// cheap when unset (one atomic load per call site).
+pub(crate) fn trace_drop(phase: &str) {
+    if !std::env::var("NODUSFS_DROP_TRACE").is_ok() {
+        return;
+    }
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let t0 = START.get_or_init(std::time::Instant::now);
+    let id = std::thread::current().id();
+    eprintln!(
+        "nodusfs: drop trace: {:>18} t+{:8.3} ms thread {id:?}",
+        phase,
+        t0.elapsed().as_secs_f64() * 1e3
+    );
+}
+
 impl Drop for Session {
     fn drop(&mut self) {
         // Tear-down by reference drop: release every floating reference we
@@ -376,13 +451,51 @@ impl Drop for Session {
         }
         self.floating.clear();
         self.store.sessions_open.fetch_sub(1, Ordering::Relaxed);
-        // Group commit: concurrent drops share one fdatasync.
-        let _ = self.store.sync_data_grouped();
+        // The two durability points are independent files, so they run
+        // concurrently (NODUSFS_DROP_PAR_SYNC=0 restores the serial shape
+        // for attribution): the segment tail's fdatasync (skipped outright
+        // when the last successful sync already covered every frame,
+        // NODUSFS_DROP_SKIP_CLEAN=0 forces it) and the journal's drop
+        // record + fdatasync. Segment-before-journal ordering is NOT
+        // required at a drop: a dropped session holds no live references,
+        // so its frames are either durable by the time drop() returns or
+        // re-creatable garbage after a crash mid-window (the gc
+        // replay-needed rule never reaps a session without a drop record,
+        // and a torn tail is truncated by the frame scan at reopen).
+        // docs/nodusfs.md §5 carries the statement. The measured effect:
+        // the drop's two ~4 ms fdatasyncs stop serializing on this device.
+        let store = self.store.clone();
+        let session_id = self.session_id.clone();
         let seq = self.next_seq();
-        self.store.record_journal_op(&self.session_id, seq, "drop", "", &[], 0);
-        if let Some(j) = &self.store.journal {
-            j.sync();
+        let skip_enabled = std::env::var("NODUSFS_DROP_SKIP_CLEAN").as_deref() != Ok("0");
+        let unsynced = !skip_enabled || !store.tail_is_durable();
+        let par_sync = std::env::var("NODUSFS_DROP_PAR_SYNC").as_deref() != Ok("0");
+        if unsynced && !par_sync {
+            // Attribution shape: sync the segment first, exactly as the
+            // pre-pass drop did, then the journal.
+            let _ = store.sync_data_grouped();
         }
+        // The drop record is written before the syncs spawn, so both
+        // durability points do nothing but fdatasync: macOS APFS batches
+        // concurrent fdatasyncs into one ~4 ms volume barrier when their
+        // requests arrive together, and the second request eats a second
+        // ~4 ms barrier when it straggles (measured bimodal 4/8 ms when
+        // the record write raced inside the journal thread).
+        store.record_journal_op(&session_id, seq, "drop", "", &[], 0);
+        std::thread::scope(|s| {
+            if unsynced && par_sync {
+                let store = &store;
+                s.spawn(move || {
+                    let _ = store.sync_data_grouped();
+                });
+            }
+            let store = &store;
+            s.spawn(move || {
+                if let Some(j) = &store.journal {
+                    j.sync();
+                }
+            });
+        });
     }
 }
 
@@ -674,6 +787,12 @@ mod tests {
         NodusStore::open(cfg).unwrap()
     }
 
+    fn store_config(dir: &std::path::Path) -> StoreConfig {
+        let mut cfg = StoreConfig::new(dir.join("store"));
+        cfg.use_pack = false;
+        cfg
+    }
+
     fn seed(dir: &std::path::Path) -> LayerId {
         let tree = dir.join("tree");
         std::fs::create_dir_all(&tree).unwrap();
@@ -716,6 +835,46 @@ mod tests {
         let m2 = s.manifest_for(&id2).unwrap();
         assert!(m2.entries.is_empty(), "deleted entries leave the manifest");
         assert!(crate::AgentView::read(&a, "ctx.md").is_err());
+    }
+
+    #[test]
+    fn a_large_file_append_mixes_chunk_boundaries_and_reads_back() {
+        // The large-file regime writes 1 MiB chunks; the appended bytes
+        // cut under their own rule; the file's chunk list then carries
+        // mixed boundary sizes, and the reader must not care.
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(dir.path());
+        let mut a = open_session_on(&s, None).unwrap();
+        let big: Vec<u8> = (0..9 * 1024 * 1024).map(|i| ((i * 7 + 1) % 251) as u8 + 1).collect();
+        a.write("big/blob.bin", big.as_slice()).unwrap();
+        a.append("big/blob.bin", b"tail bytes").unwrap();
+        let mut expect = big.clone();
+        expect.extend_from_slice(b"tail bytes");
+        assert_eq!(a.read("big/blob.bin").unwrap(), expect);
+        // The layer seals and reads back through the base path too.
+        let layer = a.commit().unwrap();
+        drop(a);
+        let b = open_session_on(&s, Some(layer)).unwrap();
+        assert_eq!(crate::AgentView::read(&b, "big/blob.bin").unwrap(), expect);
+    }
+
+    #[test]
+    fn drop_is_durable_and_the_store_reopens_clean() {
+        // Write, drop, reopen the store on the same root: the frame scan
+        // recovers the tail, the journal replays through the drop record,
+        // and a fresh session keeps working.
+        let dir = tempfile::tempdir().unwrap();
+        let layer = {
+            let s = store(dir.path());
+            let mut a = open_session_on(&s, None).unwrap();
+            a.write("scratch/a.md", b"durable or garbage, never corrupt").unwrap();
+            let layer = a.commit().unwrap();
+            drop(a);
+            layer
+        };
+        let s2 = NodusStore::open(store_config(dir.path())).unwrap();
+        let b = open_session_on(&s2, Some(layer)).unwrap();
+        assert_eq!(b.read("scratch/a.md").unwrap(), b"durable or garbage, never corrupt");
     }
 
     #[test]

@@ -43,9 +43,11 @@ impl Journal {
     /// Durability point: flush + fdatasync (the file is append-only, so
     /// data + size are the only metadata that can matter).
     pub fn sync(&self) {
+        crate::session::trace_drop("journal sync enter");
         let mut f = self.inner.lock().unwrap();
         let _ = f.flush();
         let _ = f.get_ref().sync_data();
+        crate::session::trace_drop("journal sync exit");
     }
 
     /// Replay: parse every complete line, skipping a torn tail (last line

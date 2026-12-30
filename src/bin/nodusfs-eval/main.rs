@@ -39,6 +39,11 @@ struct Args {
     dir_baselines: Vec<(String, String)>,
     report_only: Option<PathBuf>,
     crash_child: Option<(PathBuf, PathBuf)>,
+    /// Attribution-run filter: run only these workload ids (comma
+    /// separated). A filtered run is a toggle-attribution artifact, never
+    /// the publishable battery: its JSON carries partial_run, the report
+    /// generator is skipped, and no measured README row may cite it.
+    only: Vec<String>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -51,6 +56,7 @@ fn parse_args() -> Result<Args, String> {
         dir_baselines: Vec::new(),
         report_only: None,
         crash_child: None,
+        only: Vec::new(),
     };
     let mut i = 0;
     while i < args.len() {
@@ -90,6 +96,19 @@ fn parse_args() -> Result<Args, String> {
                 let hb = PathBuf::from(args.get(i).ok_or("--crash-child needs a heartbeat path")?);
                 out.crash_child = Some((store, hb));
             }
+            "--only" => {
+                let spec = args.get(i + 1).ok_or("--only needs a comma-separated workload list")?;
+                i += 1;
+                out.only = spec.split(',').map(|w| w.trim().to_string()).filter(|w| !w.is_empty()).collect();
+                if out.only.is_empty() {
+                    return Err("--only needs a comma-separated workload list".into());
+                }
+                for id in &out.only {
+                    if !crate::workloads::is_advertised(id) {
+                        return Err(format!("--only: {id} is not an advertised workload id"));
+                    }
+                }
+            }
             other => return Err(format!("unknown argument {other}")),
         }
         i += 1;
@@ -101,7 +120,7 @@ fn main() {
     let args = match parse_args() {
         Ok(a) => a,
         Err(e) => {
-            eprintln!("nodusfs-eval: {e}\nusage: nodusfs-eval [--smoke|--full] [--out P] [--report-out P] [--pairs N] [--dir-baseline name=/mount]... [--report-only eval.json] [--crash-child STORE HB]");
+            eprintln!("nodusfs-eval: {e}\nusage: nodusfs-eval [--smoke|--full] [--out P] [--report-out P] [--pairs N] [--only W1,W2] [--dir-baseline name=/mount]... [--report-only eval.json] [--crash-child STORE HB]");
             std::process::exit(2);
         }
     };
@@ -226,7 +245,7 @@ fn main() {
     }
 
     // The battery.
-    let battery = workloads::run_battery(&reg, &subject, &ctx, &gates, &prepare_errors);
+    let battery = workloads::run_battery(&reg, &subject, &ctx, &gates, &prepare_errors, &args.only);
 
     // Teardown (RAM disk detach etc.), then the scratch root.
     for backend in &reg.backends {
@@ -252,6 +271,7 @@ fn main() {
             "append_path": if std::env::var("NODUSFS_APPEND_TAIL").as_deref() == Ok("0") { "rechunk" } else { "tail" },
             "group_commit": std::env::var("NODUSFS_GROUP_COMMIT").as_deref() != Ok("0"),
         },
+        "loss_lane_toggles": loss_lane_toggles(),
         "notes": [
             "cold-page cache control on macOS requires root; the cold-open context row is a fresh-store first open, the paired rows are the warm steady-state regime",
             "du rows measure apparent block usage; a clone's shared blocks may not show once",
@@ -296,11 +316,36 @@ fn main() {
         }),
     );
 
+    if !args.only.is_empty() {
+        eval.insert(
+            "meta".into(),
+            {
+                let mut m = eval.get("meta").cloned().unwrap_or(json!({}));
+                m["partial_run"] = json!({
+                    "only": args.only,
+                    "note": "toggle-attribution run: a filtered workload set with the full protocol (alternating same-window pairs, ambient per pair, gates run); not the publishable battery and never a README row",
+                });
+                m
+            },
+        );
+    }
     let eval_value = Value::Object(eval);
     if let Some(parent) = args.out.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
     std::fs::write(&args.out, serde_json::to_string_pretty(&eval_value).unwrap()).unwrap();
+
+    if !args.only.is_empty() {
+        // A filtered run writes its JSON and stops: no report render, no
+        // published-summary confusion with the full battery.
+        print_summary(&eval_value, started.elapsed().as_secs_f64());
+        if std::env::var("NODUSFS_EVAL_KEEP_WORK").is_ok() {
+            println!("work root kept: {}", root.display());
+        } else {
+            rm_rf(&root);
+        }
+        return;
+    }
 
     // The report is generated from the JSON that was just written, through
     // the same validator the --report-only path uses: a refusal means no
@@ -324,6 +369,25 @@ fn main() {
     } else {
         rm_rf(&root);
     }
+}
+
+/// The loss-lane pass's attribution toggles, recorded per run so every
+/// number in an attribution JSON names the shape that produced it.
+fn loss_lane_toggles() -> Value {
+    let flag = |name: &str, default_on: bool| -> Value {
+        let raw = std::env::var(name).unwrap_or_default();
+        let on = if raw.is_empty() { default_on } else { raw != "0" };
+        json!({ "env": name, "on": on })
+    };
+    json!({
+        "hw_sha256": flag("NODUSFS_HW_SHA", true),
+        "large_chunk_regime": flag("NODUSFS_LARGE_CHUNK_REGIME", true),
+        "parallel_pipeline": flag("NODUSFS_PAR_PIPELINE", true),
+        "legacy_stat_scan": flag("NODUSFS_LEGACY_STAT", false),
+        "drop_par_sync": flag("NODUSFS_DROP_PAR_SYNC", true),
+        "drop_skip_clean": flag("NODUSFS_DROP_SKIP_CLEAN", true),
+        "worker_cores": std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1),
+    })
 }
 
 fn print_summary(eval: &Value, wall_s: f64) {
