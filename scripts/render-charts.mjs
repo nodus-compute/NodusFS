@@ -397,7 +397,7 @@ function dedupChart() {
  
   return s.join("") + footer([
     `Measured on ${DEV}. All 1,600 files re-read byte-identical.`,
-  ], 464) + "</svg>";
+  ], 520) + "</svg>";
 }
 
 // ------------------------------------------------------- 7. ram tier sweep
@@ -420,7 +420,7 @@ function ramChart() {
   }); 
   return s.join("") + footer([
     `Measured on ${DEV}. Eviction moves data to disk and never loses it.`,
-  ], 500) + "</svg>";
+  ], 525) + "</svg>";
 }
 
 const charts = {
