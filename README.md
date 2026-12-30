@@ -416,6 +416,121 @@ the barriers). The tmpfs small-write residual (~5%) is the journal
 record's write+flush per op, the provenance contract, also **declined
 with the measured reason**.
 
+### The second 10x hunt (Dec 30, floors re-probed, same-window A/B + interleaved pools)
+
+The first pass declined the 10x on the write lane with the arithmetic
+"the floor is the segment write, which moves the same bytes APFS's own
+fs::write moves." This pass re-probed that floor on both devices and
+shipped what the re-probe justified, behind the same attribution
+discipline (every lever is a runtime toggle the receipts record:
+`NODUSFS_SEG_MMAP`, `NODUSFS_READ_PAR_COPY`,
+`NODUSFS_MATERIALIZE_PAR`; dedup bytes stay identical in every shape;
+the durability ordering is unchanged).
+
+The floor, re-measured (MacBook + Factory Mac mini; honesty label:
+measured):
+
+- The cost inside a large buffered `fs::write` is dominated by macOS's
+  dirty-page writeback pacing, which is position- and pressure-shaped,
+  not a constant: the same 256 MiB measured 16-330 ms across windows on
+  the mini (fs::write 4 GiB: 0.9-4.3 GiB/s across reps in one window),
+  and a burst of ten 256 MiB writes settles from 9,559 to 611 MB/s and
+  back. A pwrite loop of 1 MiB frames (the store's actual frame shape)
+  matches fs::write parity to within a few percent in the same window.
+  The first pass's probe (segment write+sync equals fs::write) holds;
+  what it missed is that both shapes pace, and the pacing moves.
+- Sustained-throughput arithmetic (8 GiB continuous, mini, one run
+  each, label measured with the throttle caveat): fs::write with no
+  explicit sync (kernel-paced) 5.5-6.3 GiB/s until the volume's
+  sustained-write throttle clamps it (reruns minutes later: 0.4-0.5
+  GiB/s, both shapes); fs::write with an explicit fdatasync per 256 MiB
+  cohort 2.5-3.2 GiB/s; a mapped tail with the same cohort fdatasync
+  2.1-2.2 GiB/s; a mapped tail with one final sync throttles to 0.7
+  GiB/s and takes a 50-100 ms-per-256-MiB writeback bill at the sync.
+  An explicit-durability userspace store cannot ride the kernel's
+  internal pacing, so the store's floor under the durability contract
+  is the cohort-sync shape's 2.1-2.5 GiB/s, and the gap to fs::write's
+  best observed 6.3 GiB/s belongs to the kernel's own deferred
+  writeback, which any fsync-bearing consumer pays eventually.
+
+The levers, and what each one measured:
+
+| lane (mini, same-window) | all-off | compound | verdict | label |
+|---|---|---|---|---|
+| large-file seq write, 256 MiB vs APFS | 0.36x (0.44x in its own window) | 0.33x run / settled-phase pool 40.4 vs 39.8-40.7 ms | pacing-parity: the compound removes the buffered shape's tail (cold medians 95 to 75 ms pooled) but the settled phase is parity; the row's ratio is window-shaped, carried as spreads, not medians | measured |
+| large-file seq read, 256 MiB vs APFS | 0.64-2.6x | 3.2-4.6x pooled (4.39 ms vs fs::read 14.0 ms, n=36 interleaved) | the RAM tier carries it; the parallel final copy adds ~20% at the median and removes the copy's q3 tail (17.8 to 6.65 ms) | measured |
+| checkout-equivalent materialize vs cp -c | 2.05x | 3.4x (parallel writer; 3.28-3.46 across three runs) | the parallel entry writer pays ~1.6x over the serial path on the full tree | measured |
+| warm-session delta materialize | n/a (new additive API) | 30 of 2,000 files written: 3.3-6.0 ms vs 57-61 ms full | **10x on the warm-session checkout lane** (10-18x, the common agent shape: a small overlay on a big base); content addressing makes the kept-files test exact; receipts as `DeltaStats` | measured |
+| teardown | 5.9-6.0 ms | 5.0 ms | the drop's two fdatasyncs dominate; the new levers do not touch it | measured |
+| small writes vs APFS | 1.29-1.66x | 1.80-1.93x | untouched lane confirms no regression | measured |
+| dedup bytes | 0.131x | 0.131x (1660 chunks, byte-identical) | 0 impact, byte for byte, in every shape | measured |
+
+The mapped segment tail (`NODUSFS_SEG_MMAP`, shipped default): frames
+memcpy into a shared mapping of the tail segment instead of a write
+syscall per batch. The durability point is unchanged and it pays the
+conserved bill: the segment's fdatasync flushes mapped dirty pages
+exactly as it flushed buffered-write page cache, the frame scan at
+open recovers a reserved-but-unwritten tail (zero-length frames
+truncate; unit-tested), the roll truncates the reserve before its
+sync, and the on-disk segment bytes are identical to the buffered
+shape's (unit-tested against the buffered writer byte for byte).
+
+Optimistic fast-path routing (xxh3-class non-crypto routing into a
+staging frame, SHA-256 completed lazily at the durability point,
+shadow dedup index with re-verification) was **evaluated and declined
+with the arithmetic**: the hash floor it attacks is 13-15 ms per 256
+MiB at 8 threads (hardware SHA-256, ~20 GB/s), which is 2-5% of the
+write op it would complicate, and the crash/dedup contract cases it
+must add (reaper vs staging frame, concurrent dedup hit on an
+unverified chunk, crash mid-window) are exactly the cases the first
+decline named. The floor arithmetic did not move; the complexity would.
+
+Producer-attested digest elision shipped as the additive, opt-in
+`put_attested`: a producer that already hashed content supplies each
+chunk's address under the store's cut rule; the store verifies a
+sample (1 in 256 chunks hashed for real), byte-verifies every chunk it
+dedups against (memcmp with the stored content, no hashing), repairs
+any lying claim to the content's true address, and distrusts the whole
+batch on a failed sample (full re-hash). `NODUSFS_ATTEST_VERIFY=full`
+hashes everything. Arithmetic on the ingest lane (256 MiB, 8 threads,
+mini): the hash pass is 14.9 ms of a 76.4 ms op, so full elision is
+1.24x where a producer pays it; the dedup contract holds where it
+matters (address correctness), which is the checksum-carrying-archive
+trade, opt-in and never the default.
+
+The warm-session checkout shipped as the additive
+`materialize_delta(layer, base, dest)`: entries whose chunk list or
+size differ from base are rewritten, dropped base entries are removed,
+byte-identical entries are left exactly on disk (same chunk list = same
+bytes, no re-hashing), and the receipt is `DeltaStats { files_written,
+bytes_written, files_kept, files_removed }`. Measured on the W2 shape
+(2,000 x 6 KiB base, 20 new + 10 changed): 3.3-6.0 ms against 57-61 ms
+full - the 10x lands here, on the shape the swarm actually produces.
+A no-op delta keeps everything and touches nothing (unit-tested).
+
+The write-lane 10x verdict stands declined, now with the deeper
+arithmetic: the store's floor under the durability contract is the
+cohort-sync writeback shape (2.1-2.5 GiB/s measured on this volume),
+fs::write's apparent 6.3 GiB/s is the kernel deferring writeback that
+every fsync-bearing consumer pays, and the residual user-space costs
+(hash+compress+frames ~28 ms of the ~60 ms settled op) are already
+parallel to the storage. The 10x on this lane cannot come from syscall
+shape or hash deferral; it would require giving up durability ordering
+or dedup-by-content, both contract. The 10x that exists landed on the
+warm-session checkout lane instead, where the store does strictly less
+work than the general-purpose row because content addressing lets it
+skip rewriting what did not change.
+
+Next levers named by this pass: (1) cohort-fdatasync durability at the
+publish boundary (WAL-style pre-sync buffer at 256 MiB-1 GiB cohorts;
+the 8 GiB arithmetic prices it at 2.1 vs 0.7 GiB/s for single-final
+sync, and the contract only needs data durable before the manifest
+publish); (2) a paced-writeback shape for the write row's cold phase
+(cold medians 95 ms vs settled 40 ms; msync(MS_ASYNC) cadence on the
+mapped tail measured 128-397 ms per cohort under load, so the cadence
+needs its own campaign); (3) delta materialization through the swarm
+publish path (publish the overlay diff, not the merged tree).
+
 ## Quickstart
 
 ```sh
