@@ -20,6 +20,8 @@
 use crate::{Addr, FsError};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 /// The segment index: content address -> (offset in the segment, payload length),
 /// plus the segment's end offset when scanning a file.
@@ -52,9 +54,23 @@ pub(crate) struct SegmentStore {
     files: HashMap<u32, std::fs::File>,
     writer: Option<Writer>,
     next_seg: u32,
+    /// The store's unsynced-bytes counter (see NodusStore): every
+    /// successful append adds here, every successful durability point
+    /// clears it. The store shares the same Arc.
+    unsynced: Option<Arc<AtomicU64>>,
 }
 
 impl SegmentStore {
+    pub(crate) fn set_unsynced_counter(&mut self, c: Arc<AtomicU64>) {
+        self.unsynced = Some(c);
+    }
+
+    fn note_unsynced(&self, bytes: u64) {
+        if let Some(c) = &self.unsynced {
+            c.fetch_add(bytes, Ordering::SeqCst);
+        }
+    }
+
     pub fn open(dir: &Path) -> Result<SegmentStore, FsError> {
         std::fs::create_dir_all(dir)?;
         let mut index = HashMap::new();
@@ -99,7 +115,7 @@ impl SegmentStore {
             }
         }
         let next_seg = index.values().map(|l| l.seg).max().map(|m| m + 1).unwrap_or(0);
-        Ok(SegmentStore { dir: dir.to_path_buf(), index, files: HashMap::new(), writer: None, next_seg })
+        Ok(SegmentStore { dir: dir.to_path_buf(), index, files: HashMap::new(), writer: None, next_seg, unsynced: None })
     }
 
     /// True when the address is known to this store (no disk touch).
@@ -157,6 +173,57 @@ impl SegmentStore {
         // offset tracks it without a seek syscall per batch.
         w.file.write_all(&buf)?;
         w.offset += buf.len() as u64;
+        self.note_unsynced(buf.len() as u64);
+        Ok(fresh)
+    }
+
+    /// Store a batch of pre-encoded frames, each item's `Vec<u8>` being the
+    /// complete frame (`u32 payload_len | 32B addr | payload`). The
+    /// parallel pipeline encodes outside the segments lock (hashing and
+    /// zstd are the CPU-bound parts); this one critical section appends
+    /// frame by frame, so the whole-batch concat copy (one memcpy over
+    /// every payload) never happens on the large lanes. The roll check
+    /// runs at entry like put_batch: a batch lands in one segment, which
+    /// is today's shape for oversized batches. Frames whose address is
+    /// already indexed skip the index insert and the accounting; their
+    /// payload still lands (a rare same-batch race leaves an identical,
+    /// zero-reference, gc-able frame). Returns how many were fresh.
+    pub fn put_frames(&mut self, items: &[(Addr, Vec<u8>)]) -> Result<u64, FsError> {
+        if items.is_empty() {
+            return Ok(0);
+        }
+        if let Some(w) = &self.writer {
+            if w.offset >= SEGMENT_MAX_BYTES {
+                self.finalize_writer()?;
+            }
+        }
+        if self.writer.is_none() {
+            let id = self.next_seg;
+            self.next_seg += 1;
+            let path = self.dir.join(format!("seg-{id}.seg"));
+            let file = std::fs::OpenOptions::new().create(true).read(true).append(true).open(&path)?;
+            self.writer = Some(Writer { id, file, offset: 0, frames: Vec::new() });
+        }
+        let w = self.writer.as_mut().unwrap();
+        let base = w.offset;
+        let mut fresh = 0u64;
+        let mut written = 0u64;
+        for (addr, frame) in items {
+            if !self.index.contains_key(addr) {
+                let len = frame.len().saturating_sub(HEADER_LEN as usize) as u32;
+                self.index.insert(addr.clone(), SegLoc {
+                    seg: w.id,
+                    offset: base + written,
+                    len,
+                });
+                fresh += 1;
+            }
+            w.frames.push((addr.clone(), base + written, frame.len().saturating_sub(HEADER_LEN as usize) as u32));
+            w.file.write_all(frame)?;
+            written += frame.len() as u64;
+        }
+        w.offset += written;
+        self.note_unsynced(written);
         Ok(fresh)
     }
 
