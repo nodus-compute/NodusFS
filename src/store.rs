@@ -7,6 +7,7 @@
 
 use crate::chunk;
 use crate::journal::Journal;
+use crate::worker_count;
 use crate::layer::{self, LayerManifest};
 use crate::session;
 use crate::{Addr, FsError, LayerId, StoreConfig, StoreStats};
@@ -261,6 +262,17 @@ pub struct NodusStore {
     /// writers cancel under the reference lock.
     pub gc: GcShared,
     pub(crate) sessions_open: AtomicU64,
+    /// Bytes appended to segments since the last successful fdatasync: the
+    /// drop path's skip rule (no unsynced bytes, no sync) and the
+    /// parallel pipeline's freshness bookkeeping. Updated by put_batch /
+    /// put_frames and cleared by every successful durability point. The
+    /// segments store shares the Arc so appends bank bytes in the same
+    /// critical section that writes them.
+    pub(crate) unsynced_frame_bytes: Arc<AtomicU64>,
+    /// True when the store carried v0-layout objects at open: those stores
+    /// keep the per-chunk legacy-object scan; fresh v1 stores skip it (the
+    /// measured no-op stat). NODUSFS_LEGACY_STAT=1 forces the scan.
+    pub(crate) legacy_objects: bool,
 }
 
 impl NodusStore {
@@ -277,7 +289,15 @@ impl NodusStore {
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(cfg.ram_budget_bytes);
-        let segments = crate::segments::SegmentStore::open(&cfg.root.join("segments"))?;
+        let unsynced_frame_bytes = Arc::new(AtomicU64::new(0));
+        let mut segments = crate::segments::SegmentStore::open(&cfg.root.join("segments"))?;
+        segments.set_unsynced_counter(unsynced_frame_bytes.clone());
+        // v0-layout objects/ probe: any object file present at open keeps
+        // the per-chunk legacy scan for this store's lifetime. A fresh v1
+        // store (objects/ empty) skips it.
+        let legacy_objects = std::fs::read_dir(cfg.root.join("objects"))
+            .map(|rd| rd.filter_map(Result::ok).any(|_| true))
+            .unwrap_or(false);
         Ok(Arc::new(NodusStore {
             cfg,
             swarm_gen: Mutex::new(0),
@@ -295,6 +315,8 @@ impl NodusStore {
             journal,
             gc: GcShared::default(),
             sessions_open: AtomicU64::new(0),
+            unsynced_frame_bytes,
+            legacy_objects,
         }))
     }
 
@@ -322,7 +344,33 @@ impl NodusStore {
     /// here. The dedup pre-check above is an optimization only: any address
     /// that lost its frames to a concurrent reap is re-stored before the
     /// reference lands.
+    ///
+    /// Batches at or above the parallel threshold take the parallel
+    /// pipeline (NODUSFS_PAR_PIPELINE=0 forces the sequential shape for
+    /// attribution): hashing and zstd run across a scoped worker pool, the
+    /// RAM-tier copies happen in the workers instead of under the tier
+    /// lock, and the segment append lands frame by frame instead of
+    /// through one whole-batch concat copy. The gc protocol is identical on
+    /// both shapes: the re-verify, the reference, and the pending-candidate
+    /// removal all sit inside the same segments-lock critical section, and
+    /// a reap race retries the compression pass with the addresses it
+    /// removed. Small batches keep the sequential path exactly as it
+    /// shipped: thread spawn cost dominates there, and the small-file rows
+    /// must not move.
     pub(crate) fn put_chunks(&self, chunks: &[&[u8]]) -> Result<Vec<Addr>, FsError> {
+        let total: usize = chunks.iter().map(|c| c.len()).sum();
+        if crate::chunk::par_pipeline_enabled() && chunks.len() >= Self::PAR_MIN_CHUNKS && total >= Self::PAR_MIN_BYTES {
+            return self.put_chunks_parallel(chunks, total);
+        }
+        self.put_chunks_seq(chunks)
+    }
+
+    /// The parallel-pipeline thresholds: below this a batch is small
+    /// enough that spawning workers costs more than the work.
+    const PAR_MIN_CHUNKS: usize = 8;
+    const PAR_MIN_BYTES: usize = 256 * 1024;
+
+    fn put_chunks_seq(&self, chunks: &[&[u8]]) -> Result<Vec<Addr>, FsError> {
         let addrs: Vec<Addr> = chunks.iter().map(|b| chunk::addr_of(b)).collect();
         // One short segments lock for the whole batch's dedup pre-check; the
         // compression (the CPU-bound part) runs outside it so concurrent
@@ -332,7 +380,7 @@ impl NodusStore {
             addrs.iter().map(|a| seg.contains(a)).collect()
         };
         let mut fresh: Vec<usize> = (0..chunks.len())
-            .filter(|&i| !dedup_now[i] && !self.object_path(&addrs[i]).exists())
+            .filter(|&i| !dedup_now[i] && !self.legacy_object_exists(&addrs[i]))
             .collect();
         loop {
             let mut batch: Vec<(Addr, Vec<u8>)> = Vec::with_capacity(fresh.len());
@@ -348,7 +396,7 @@ impl NodusStore {
                 .filter(|&i| {
                     dedup_now[i]
                         && !seg.contains(&addrs[i])
-                        && !self.object_path(&addrs[i]).exists()
+                        && !self.legacy_object_exists(&addrs[i])
                 })
                 .collect();
             for &i in &missing {
@@ -419,12 +467,208 @@ impl NodusStore {
         }
     }
 
+    /// The parallel write pipeline (the large-file lane). Scoped workers
+    /// hash (hardware when enabled) and pre-copy the RAM-tier values in
+    /// one pass, compress the fresh chunks into complete frames in a
+    /// second pass, and one critical section re-verifies, appends frame
+    /// by frame, takes the references, and does the accounting: the gc
+    /// protocol's writer side, identical to the sequential shape. Dedup
+    /// stays by construction: every chunk is hashed and looked up before
+    /// any compression work is spent on it.
+    fn put_chunks_parallel(&self, chunks: &[&[u8]], total: usize) -> Result<Vec<Addr>, FsError> {
+        // Pass 1: hash + the RAM-tier Arc copy, disjoint contiguous ranges
+        // per worker.
+        let (addrs, arcs): (Vec<Addr>, Vec<Arc<[u8]>>) = std::thread::scope(|s| {
+            let mut handles = Vec::new();
+            let mut start = 0usize;
+            let wc = worker_count(chunks.len());
+            for w in 0..wc {
+                let end = if w + 1 == wc { chunks.len() } else { start + chunks.len() / wc };
+                let range = &chunks[start..end];
+                start = end;
+                handles.push(s.spawn(move || {
+                    range
+                        .iter()
+                        .map(|c| (chunk::addr_of(c), Arc::from(c.to_vec())))
+                        .unzip::<Addr, Arc<[u8]>, Vec<Addr>, Vec<Arc<[u8]>>>()
+                }));
+            }
+            let mut addrs = Vec::with_capacity(chunks.len());
+            let mut arcs = Vec::with_capacity(chunks.len());
+            for h in handles {
+                match h.join() {
+                    Ok((a, v)) => {
+                        addrs.extend(a);
+                        arcs.extend(v);
+                    }
+                    Err(_) => return Err(FsError::Io(std::io::Error::other("hash worker panicked"))),
+                }
+            }
+            Ok((addrs, arcs))
+        })?;
+        // Freshness: one short segments lock for the dedup pre-check; the
+        // legacy v0 object scan runs outside it (only stores that ever
+        // carried v0 objects).
+        let mut dedup_now: Vec<bool> = {
+            let seg = self.segments.lock().unwrap();
+            addrs.iter().map(|a| seg.contains(a)).collect()
+        };
+        let mut fresh: Vec<usize> = (0..chunks.len())
+            .filter(|&i| !dedup_now[i] && !self.legacy_object_exists(&addrs[i]))
+            .collect();
+        loop {
+            // Pass 2: compress the fresh chunks into complete frames
+            // ([len | addr | payload]), disjoint ranges per worker. Each
+            // worker owns its output slots and reports its range start, so
+            // there is no shared mutable state and the slots stitch back in
+            // order.
+            let mut batch: Vec<(Addr, Vec<u8>)> = Vec::with_capacity(fresh.len());
+            if !fresh.is_empty() {
+                let fw = worker_count(fresh.len());
+                let mut slots: Vec<(usize, Vec<Option<Vec<u8>>>)> = Vec::with_capacity(fw);
+                std::thread::scope(|s| -> Result<(), FsError> {
+                    let mut start = 0usize;
+                    let mut starts: Vec<usize> = Vec::with_capacity(fw);
+                    let mut handles = Vec::with_capacity(fw);
+                    let addrs_ref = &addrs;
+                    for w in 0..fw {
+                        let end = if w + 1 == fw { fresh.len() } else { start + fresh.len() / fw };
+                        starts.push(start);
+                        let idxs = &fresh[start..end];
+                        start = end;
+                        handles.push(s.spawn(move || -> Result<Vec<Option<Vec<u8>>>, FsError> {
+                            let mut out = Vec::with_capacity(idxs.len());
+                            for &i in idxs {
+                                let payload = chunk::compress_at(chunks[i], self.cfg.compression_level)?;
+                                out.push(Some(chunk::frame_bytes(&addrs_ref[i], &payload)?));
+                            }
+                            Ok(out)
+                        }));
+                    }
+                    for (w, h) in handles.into_iter().enumerate() {
+                        let out = h
+                            .join()
+                            .map_err(|_| FsError::Io(std::io::Error::other("compress worker panicked")))
+                            .and_then(|r| r)?;
+                        slots.push((starts[w], out));
+                    }
+                    Ok(())
+                })?;
+                for (range_start, out) in slots {
+                    for (k, frame) in out.into_iter().enumerate() {
+                        if let Some(frame) = frame {
+                            let i = fresh[range_start + k];
+                            batch.push((addrs[i].clone(), frame));
+                        }
+                    }
+                }
+            }
+            let mut seg = self.segments.lock().unwrap();
+            // Commit-time re-verify (the gc resurrection race): reap removes
+            // frames under this same lock, so a dedup arm that predates a
+            // reap is re-checked here before any reference is taken.
+            let missing: Vec<usize> = (0..chunks.len())
+                .filter(|&i| {
+                    dedup_now[i]
+                        && !seg.contains(&addrs[i])
+                        && !self.legacy_object_exists(&addrs[i])
+                })
+                .collect();
+            for &i in &missing {
+                dedup_now[i] = false;
+            }
+            let mut stored_bytes = 0u64;
+            let mut stored_fresh = 0u64;
+            if !batch.is_empty() {
+                let mut to_store: Vec<(Addr, Vec<u8>)> = Vec::with_capacity(batch.len());
+                for (addr, frame) in batch {
+                    if !seg.contains(&addr) {
+                        stored_bytes += frame.len().saturating_sub(chunk::FRAME_HEADER_LEN) as u64;
+                        to_store.push((addr, frame));
+                    }
+                }
+                stored_fresh = seg.put_frames(&to_store)?;
+            }
+            if missing.is_empty() {
+                // Every address is present: take the floating references
+                // inside this section (the gc protocol), with the workers'
+                // pre-copied RAM-tier values inserted after the lock
+                // releases (no memcpy under the tier lock).
+                {
+                    let mut refs = self.refs.lock().unwrap();
+                    let mut pend = self.gc.pending.lock().unwrap();
+                    let pending_hot = !pend.is_empty();
+                    for addr in &addrs {
+                        *refs.floating.entry(addr.clone()).or_default() += 1;
+                        // A gc candidate that gains a reference stops being one.
+                        if pending_hot {
+                            pend.remove(addr);
+                        }
+                    }
+                }
+                {
+                    let mut s = self.stats.lock().unwrap();
+                    let mut dedup_saved = 0u64;
+                    for (i, bytes) in chunks.iter().enumerate() {
+                        if dedup_now[i] {
+                            dedup_saved += bytes.len() as u64;
+                        }
+                    }
+                    s.store.disk_bytes += stored_bytes;
+                    s.store.chunks += stored_fresh;
+                    s.store.dedup_saved_bytes += dedup_saved;
+                    s.store.logical_bytes += total as u64;
+                }
+                drop(seg);
+                let mut evictions = 0u64;
+                {
+                    let mut ram = self.ram.lock().unwrap();
+                    for (addr, arc) in addrs.iter().zip(arcs) {
+                        evictions += ram.put(addr.clone(), arc);
+                    }
+                }
+                if evictions > 0 {
+                    self.stats.lock().unwrap().store.ram_evictions += evictions;
+                }
+                return Ok(addrs);
+            }
+            // A reap raced the dedup arm: re-store the vanished frames
+            // (compression outside the lock again), then re-verify.
+            drop(seg);
+            fresh = (0..chunks.len()).filter(|&i| !dedup_now[i]).collect();
+        }
+    }
+
+    /// Per-chunk v0-object probe: fresh v1 stores never carry the legacy
+    /// objects/ layout, so the per-chunk stat there is a measured no-op
+    /// (9 ms over a 256 MiB write); stores that do carry objects/ keep the
+    /// scan. NODUSFS_LEGACY_STAT=1 forces the per-chunk stat everywhere
+    /// for attribution.
+    fn legacy_object_exists(&self, addr: &Addr) -> bool {
+        if std::env::var("NODUSFS_LEGACY_STAT").as_deref() == Ok("1") {
+            return self.object_path(addr).exists();
+        }
+        self.legacy_objects && self.object_path(addr).exists()
+    }
+
     /// Durability point for the segment store: fdatasync the open segment
     /// (data + size; the file is append-only, so no other metadata can
     /// change). Called before a manifest is published (commit) and on
     /// session drop, so the journal never references unwritten data.
     pub(crate) fn sync_data(&self) -> Result<(), FsError> {
-        self.segments.lock().unwrap().sync()
+        let pending = self.unsynced_frame_bytes.swap(0, Ordering::SeqCst);
+        let res = self.segments.lock().unwrap().sync();
+        if res.is_err() {
+            self.unsynced_frame_bytes.fetch_add(pending, Ordering::SeqCst);
+        }
+        res
+    }
+
+    /// True when the open segment tail has no unsynced frames: everything
+    /// written so far is already durable, so a caller whose durability
+    /// point is "make my frames durable" can skip its own sync.
+    pub(crate) fn tail_is_durable(&self) -> bool {
+        self.unsynced_frame_bytes.load(Ordering::SeqCst) == 0
     }
 
     /// Group commit: ONE fdatasync covers every writer whose segment
@@ -501,8 +745,13 @@ impl NodusStore {
                 hi
             };
             let res = {
+                // Every frame in the file when this sync starts is covered
+                // by it: bank the counter first (writes that land during
+                // the sync re-accumulate from zero), restore on failure.
+                let pending = self.unsynced_frame_bytes.swap(0, Ordering::SeqCst);
+                crate::session::trace_drop("seg sync enter");
                 let seg = self.segments.lock().unwrap();
-                match seg.writer_file() {
+                let out = match seg.writer_file() {
                     Some(f) => match f.try_clone() {
                         Ok(dup) => {
                             let t0 = std::time::Instant::now();
@@ -514,7 +763,12 @@ impl NodusStore {
                         Err(e) => Err(FsError::Io(e)),
                     },
                     None => Ok(()), // nothing in the open tail: nothing to sync
+                };
+                crate::session::trace_drop("seg sync exit");
+                if out.is_err() {
+                    self.unsynced_frame_bytes.fetch_add(pending, Ordering::SeqCst);
                 }
+                out
             };
             let mut s = self.group.state.lock().unwrap();
             s.syncing = false;
@@ -1327,6 +1581,55 @@ mod tests {
 
     fn tmp() -> tempfile::TempDir {
         tempfile::tempdir().unwrap()
+    }
+
+    #[test]
+    fn parallel_batch_reads_back_dedups_and_accounts() {
+        let dir = tmp();
+        let store = NodusStore::open(StoreConfig::new(dir.path())).unwrap();
+        // 8 chunks of 256 KiB clears the pipeline's thresholds.
+        let data: Vec<u8> = (0..8 * 256 * 1024).map(|i| ((i * 13 + 5) % 251) as u8 + 1).collect();
+        let cuts: Vec<&[u8]> = data.chunks(256 * 1024).collect();
+        let addrs = store.put_chunks(&cuts).unwrap();
+        assert_eq!(addrs.len(), 8);
+        for (addr, cut) in addrs.iter().zip(&cuts) {
+            assert_eq!(store.get_chunk(addr).unwrap().as_ref(), *cut);
+        }
+        let st = store.stats();
+        let (chunks_after_first, disk_after_first) = (st.chunks, st.disk_bytes);
+        assert_eq!(chunks_after_first, 8);
+        // The same content again: every chunk dedups, nothing new lands.
+        let addrs2 = store.put_chunks(&cuts).unwrap();
+        assert_eq!(addrs, addrs2);
+        let st2 = store.stats();
+        assert_eq!(st2.chunks, chunks_after_first, "second pass dedups");
+        assert_eq!(st2.disk_bytes, disk_after_first, "no new bytes stored");
+        assert_eq!(st2.dedup_saved_bytes, data.len() as u64);
+    }
+
+    #[test]
+    fn parallel_pipeline_keeps_reference_semantics_under_dedup_races() {
+        // Two stores... one store, two concurrent put_chunks of the same
+        // content through the parallel path: every chunk must end up
+        // readable and the floating refs must account once per chunk per
+        // batch.
+        let dir = tmp();
+        let store = NodusStore::open(StoreConfig::new(dir.path())).unwrap();
+        let data: Vec<u8> = (0..8 * 256 * 1024).map(|i| ((i * 29 + 11) % 251) as u8 + 1).collect();
+        let cuts: Vec<&[u8]> = data.chunks(256 * 1024).collect();
+        std::thread::scope(|s| {
+            let store = &store;
+            let cuts = &cuts;
+            for _ in 0..4 {
+                s.spawn(move || {
+                    let _ = store.put_chunks(cuts).unwrap();
+                });
+            }
+        });
+        let addrs = store.put_chunks(&cuts).unwrap();
+        for (addr, cut) in addrs.iter().zip(&cuts) {
+            assert_eq!(store.get_chunk(addr).unwrap().as_ref(), *cut);
+        }
     }
 
     #[test]

@@ -204,6 +204,13 @@ pub trait SwarmView: AgentView {
     fn commit_to_swarm(&mut self) -> Result<LayerId, FsError>;
 }
 
+/// Scoped worker-pool size for the parallel pipeline: one worker per core,
+/// capped by the work (never more workers than items).
+pub(crate) fn worker_count(work: usize) -> usize {
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+    cores.min(work).max(1)
+}
+
 /// The frozen v0 store facade.
 pub trait AgentFs: Send + Sync {
     fn open_session(&self, base: Option<LayerId>) -> Result<Box<dyn AgentView + Send>, FsError>;

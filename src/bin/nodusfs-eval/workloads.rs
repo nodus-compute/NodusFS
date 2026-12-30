@@ -293,6 +293,12 @@ fn round1(v: f64) -> f64 {
 
 // ---------------------------------------------------------------- engine
 
+/// True when `id` names an advertised workload (the --only filter's
+/// validation).
+pub fn is_advertised(id: &str) -> bool {
+    ADVERTISED.iter().any(|d| d.id == id)
+}
+
 pub struct BatteryOut {
     pub timing: Map<String, Value>,
 }
@@ -303,9 +309,10 @@ pub fn run_battery(
     ctx: &SuiteCtx,
     gates: &BTreeMap<String, bool>,
     prepare_errors: &BTreeMap<String, String>,
+    only: &[String],
 ) -> BatteryOut {
     let mut timing = Map::new();
-    for def in ADVERTISED {
+    for def in ADVERTISED.iter().filter(|d| only.is_empty() || only.iter().any(|w| w == d.id)) {
         let t0 = std::time::Instant::now();
         let mut node = if def.ours_only {
             run_ours_only(def, subject, ctx, gates)

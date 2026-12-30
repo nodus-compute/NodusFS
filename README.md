@@ -13,10 +13,12 @@ provenance journal, and an FS-shaped communication bus.
 Status: prototype (v0 store + v1 write path + the Dec 28 write-path pass:
 tail-only appends and group commit + the Dec 29 publish-path pass: the
 cohort-gated group commit and publish-scoped rebase + content-addressed
-garbage collection), interface frozen, 44 tests green, a measured
+garbage collection + the Dec 29-30 loss-lane pass: hardware SHA-256, the
+parallel hash+compress pipeline, the large-file chunk regime, and the
+concurrent drop path), interface frozen, 65 tests green, a measured
 head-to-head suite against APFS, a user-level RAM disk, and git's
 worktree/clone flows, plus measured swarm-bus rows. Clean-room original
-code, Apache-2.0.oating chunks)
+code, Apache-2.0.
 
 ## The problem it works on
 
@@ -342,11 +344,16 @@ journal, not from other processes' live sessions.
 
 ### Where a general FS still wins (stated plainly)
 
-- APFS wins raw large-file sequential throughput and any syscall-complete
-  POSIX surface; NodusFS v0/v1 is a purpose-shaped store, not a drop-in
-  mount.
+- APFS keeps the syscall-complete POSIX surface and any workload outside
+  the RAM tier's hot set; NodusFS v0/v1 is a purpose-shaped store, not a
+  drop-in mount. The large-file sequential WRITE row now measures
+  parity-to-ahead in the same window (0.99-1.27× APFS), with the honest
+  scoping that our side hashes, compresses, and fsyncs while the APFS
+  baseline is one fs::write; the RAM tier carries the READ row (3.2-3.3×).
 - A RAM disk still wins raw writes (~31-33k ops/s, measured) but is neither
-  durable nor deduped; that trade is the point.
+  durable nor deduped; that trade is the point. Small writes reach
+  0.89-0.95x of it after the loss-lane pass; the residual is the journal
+  flush, declined with the measured reason.
 - **The Linux-class rows are now measured where a VM lane could run them**:
   ext4, overlayfs, and JuiceFS 1.4.2 (FUSE) in a colima VM on the Factory
   Mac mini, plus smolvm branchable-disk and virtiofs host-mount rows, all
@@ -363,12 +370,55 @@ journal, not from other processes' live sessions.
   measured, not assumed.
 - Single-host scope: no cross-device dedup, no replication.
 
+### Loss-lane pass (Dec 29-30, same-window alternating A/B)
+
+The measured losses got their own pass: one attribution ladder per lane,
+every run a separate harness invocation with its toggles recorded, all
+nine runs inside one quiet window (ambient load 2.2-5.4 recorded per
+pair), N=6 pairs per row, all five eval gates green before the timing
+rows of every run. Baseline = all levers off (`NODUSFS_HW_SHA=0`,
+`NODUSFS_PAR_PIPELINE=0`, `NODUSFS_LARGE_CHUNK_REGIME=0`,
+`NODUSFS_LEGACY_STAT=1`); compound = shipped defaults.
+
+| lane | all-off | each lever alone (hw / par / regime) | compound | compound vs all-off | label |
+|---|---|---|---|---|---|
+| large-file sequential write, 256 MiB vs APFS | 0.518× | 0.843× / 0.821× / 0.558× | **0.993×** (write parity; the fresh full battery reads 1.267×) | 1.9× | measured (same-window A/B) |
+| large-file sequential read, 256 MiB vs APFS | 1.056× | 0.507× / 1.945× / 1.329× | **3.298×** | 3.1× | measured (same-window A/B) |
+| teardown (open + 4 KiB write + drop) | 7.97 ms | 7.96 / 7.94 / 6.99 ms | 7.92 ms | the drop's two fdatasyncs overlap where APFS batches them: one ~4 ms barrier instead of two (4.1 ms wall measured in the probe runs; window-dependent) | measured (same-window A/B) |
+| small writes vs the tmpfs RAM disk | 0.744× | 0.765 / 0.717 / 0.712 | **0.949×** | 1.3× | measured (same-window A/B) |
+| dedup (8 sessions, 90% shared) | 0.131× bytes (1660 chunks) | identical every shape | identical (1660 chunks, 0.86 MB stored) | 0 (the compound preserves dedup byte for byte on the standard lane) | measured |
+
+The levers, and what each one is: hardware SHA-256 through CommonCrypto
+(the aarch64 crypto extensions; ~5× the portable sha2 path, digests
+byte-identical, unit-tested), a parallel hash+compress pipeline for large
+batches (the pipeline already parallelizes the hash, so the hardware path
+adds less inside it than alone: they overlap, they do not multiply), the
+1 MiB large-file chunk regime at or above 8 MiB (write-time cut only,
+readers assemble any chunk list, appends keep the tail-only path), the
+zero-concat segment frames (per-frame appends instead of one whole-batch
+copy), the legacy-stat skip on fresh stores, and the concurrent drop
+syncs. The 10× claim was tested the same way and **does not land**: the
+write lane's remaining floor is the segment write itself, which moves the
+same bytes APFS moves (measured: our segment write+sync ≈ APFS's own
+fs::write of the same 256 MiB), so a 10× on the write would require
+skipping hashing (the dedup contract) or durability (the ordering
+contract). The read lane's honest win comes from the RAM-first design:
+the file the session just wrote is served from the RAM tier through the
+parallel fetch (5.1 ms for 256 MiB vs APFS's 16.5 ms page-cache read in
+the fresh battery). Teardown stays behind `rm -rf` by durability: two
+fdatasyncs are the price of the journal record and the segment tail,
+evaluated and **declined with the measured reason** (rm -rf is not
+durable; the concurrent shape is kept for the windows where APFS batches
+the barriers). The tmpfs small-write residual (~5%) is the journal
+record's write+flush per op, the provenance contract, also **declined
+with the measured reason**.
+
 ## Quickstart
 
 ```sh
 git clone https://github.com/pvarshh/nodus-fs
 cd nodus-fs
-make verify   # the gate: clippy + tests (44 green, the gc eval battery included)loating chunks)
+make verify   # the gate: clippy + tests (65 green at the loss-lane-pass head)
 make bench    # the quick head-to-head: boot, checkout-equivalent, context
               # reads, writes, appends (per-file and growing-file), dedup,
               # RAM-budget sweep, teardown, journal overhead, swarm bus
