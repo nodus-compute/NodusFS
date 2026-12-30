@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="230" viewBox="0 0 1240 230" role="img" aria-label="NodusFS, by Nodus Compute">
+  <g fill="#FFFFFF" opacity="0.15" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif">
+    <rect x="96" y="82" width="72" height="17" rx="6" opacity="1"/>
+    <rect x="96" y="114" width="72" height="17" rx="6" opacity="0.72"/>
+    <rect x="96" y="146" width="72" height="17" rx="6" opacity="0.5"/>
+    <circle cx="157" cy="90.5" r="5" opacity="0.9"/>
+    <text x="216" y="152" font-size="112" font-weight="700" letter-spacing="-1">nodus-fs</text>
+    <text x="221" y="200" font-size="20" font-weight="600" letter-spacing="7.5">BY NODUS COMPUTE</text>
+  </g>
+</svg>

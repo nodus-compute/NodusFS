@@ -1,3 +1,9 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/nodus-fs-banner-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/nodus-fs-banner-light.svg">
+  <img src="docs/assets/nodus-fs-banner-light.svg" alt="NodusFS, by Nodus Compute">
+</picture>
+
 # NodusFS
 
 **A filesystem designed for agent swarms**: shared immutable layers, COW
