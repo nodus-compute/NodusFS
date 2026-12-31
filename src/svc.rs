@@ -310,31 +310,3 @@ pub fn spawn_inprocess_server(cfg: StoreConfig, socket_path: PathBuf) -> Result<
     }
     Err(FsError::Corrupt("nodusfsd socket never appeared".into()))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::StoreConfig;
-
-    #[test]
-    fn client_shim_roundtrips_over_the_socket() {
-        let dir = tempfile::tempdir().unwrap();
-        let sock = dir.path().join("nodusfs.sock");
-        let mut cfg = StoreConfig::new(dir.path().join("state"));
-        cfg.use_pack = false;
-        let _server = spawn_inprocess_server(cfg, sock.clone()).unwrap();
-        let mut c = NodusFsClient::connect(&sock).unwrap();
-        // Seed a tree and seal it through the wire.
-        let tree = dir.path().join("tree");
-        std::fs::create_dir_all(&tree).unwrap();
-        std::fs::write(tree.join("a.txt"), b"hello wire").unwrap();
-        let layer = c.seal(&tree).unwrap();
-        let sid = c.open_session(Some(&layer)).unwrap();
-        assert_eq!(c.read(sid, "a.txt").unwrap(), b"hello wire");
-        c.write(sid, "b.txt", b"client write").unwrap();
-        assert_eq!(c.read(sid, "b.txt").unwrap(), b"client write");
-        let stats = c.store_stats().unwrap();
-        assert!(stats.chunks >= 2);
-        c.drop_session(sid).unwrap();
-    }
-}

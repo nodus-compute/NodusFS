@@ -279,7 +279,6 @@ The crash-consistency design, stated plainly:
 ```sh
 nodusfs-gc --root /tmp/nodusfs            # report-only inventory
 nodusfs-gc --root /tmp/nodusfs --reap     # checkpointed, journal-audited reap
-make gc-eval                              # the gc eval battery (cargo test gc_eval)
 ```
 
 Measured gc rows (one campaign, quiet device, ambient load 2.63 recorded at

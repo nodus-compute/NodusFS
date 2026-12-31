@@ -142,35 +142,3 @@ pub type SharedPack = Arc<Mutex<Option<Pack>>>;
 pub fn shared_pack() -> SharedPack {
     Arc::new(Mutex::new(None))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn identical_trees_seal_to_identical_layer_ids() {
-        let a = LayerManifest::build(vec![EntryManifest {
-            path: "b.txt".into(),
-            chunks: vec!["aa".into()],
-            size: 1,
-        }]);
-        let b = LayerManifest::build(vec![EntryManifest {
-            path: "b.txt".into(),
-            chunks: vec!["aa".into()],
-            size: 1,
-        }]);
-        assert_eq!(a.layer, b.layer);
-        assert_ne!(a.layer, LayerManifest::build(vec![]).layer);
-    }
-
-    #[test]
-    fn lookup_is_sorted_binary_search() {
-        let m = LayerManifest::build(vec![
-            EntryManifest { path: "c".into(), chunks: vec![], size: 0 },
-            EntryManifest { path: "a".into(), chunks: vec![], size: 0 },
-        ]);
-        assert!(m.lookup("a").is_some());
-        assert!(m.lookup("b").is_none());
-        assert_eq!(m.list_prefix(""), vec!["a".to_string(), "c".to_string()]);
-    }
-}

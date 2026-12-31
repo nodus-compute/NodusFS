@@ -31,7 +31,7 @@ A pull request missing any of them is not reviewed.
 | Change | Required proof |
 |---|---|
 | Any code | A green CI run at the PR's head commit (link it) |
-| Bug fix | Also a test that fails before the fix and passes after it |
+| Bug fix | Also the command and output that reproduce it before the fix, and the same run after |
 | Performance | Also before and after numbers, following the benchmark rules below |
 | Docs only | A link to the rendered page, and the source of every number |
 

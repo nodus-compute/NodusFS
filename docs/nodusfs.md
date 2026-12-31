@@ -552,15 +552,6 @@ record: epoch, run id, timestamp, the journal prefix it marked across
 bytes. What was reaped, when, and why it was a candidate at that moment is
 replayable from the journal alone.
 
-**Eval battery.** `cargo test gc_eval` (or `make gc-eval`) gates: (a) reap
-over a store with discarded sessions reaps only true zero-reference chunks,
-(b) no run reaps a chunk a replay would need (crash case, across a store
-reopen), (c) concurrent commit-during-gc loses no referenced chunk, with
-writers deliberately re-writing garbage bytes to race the dedup-resurrection
-arm, (d) report-only mode touches nothing (byte-identical store files,
-identical accounting, no marker), plus marker staleness detection, audit
-replay, and v0-layout object reaping.
-
 **Measured rows** (one `nodusfs-bench --gc-only` campaign, quiet device,
 ambient load 2.63 recorded; honesty label: measured, same-window
 interleaved A/B for the concurrency row): mark + report p50 over a

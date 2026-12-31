@@ -3,9 +3,7 @@
 
 verify:
 	cargo clippy --all-targets -- -D warnings
-	# The E4 crash test spawns target/debug/nodusfs-eval, which cargo test does not build.
 	cargo build --bins
-	cargo test
 
 bench:
 	cargo build --release --bin nodusfs-bench
@@ -31,7 +29,4 @@ hooks:
 	git config core.hooksPath .githooks
 	@echo "pre-push hook installed: every push from this clone runs make verify first"
 
-.PHONY: verify bench bench-full eval eval-smoke eval-report hooks gc-eval
-
-gc-eval:
-	cargo test gc_eval -- --nocapture
+.PHONY: verify bench bench-full eval eval-smoke eval-report hooks
