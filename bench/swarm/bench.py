@@ -4,13 +4,25 @@ generation. Every backend runs the same work and its merged result is checked. N
 
   sudo python3 bench/swarm/bench.py --bin target/release/nodusfs --out swarm.json
 """
-import argparse, json, os, random, shutil, statistics, subprocess, time
+import argparse, ctypes, json, os, random, shutil, statistics, subprocess, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path("/mnt/swarm")
 FILES, DIRS, READS, EDITS, ADDS, DELETES = 4000, 100, 400, 20, 5, 2
 PHASES = ["fork", "work", "join", "refork", "drop"]
+TIE = 1.10  # within 10% on a shared runner is not a result either way
+libc = ctypes.CDLL(None, use_errno=True)
+
+
+def overlay_mount(options, on):
+    if libc.mount(b"overlay", bytes(on), b"overlay", 0, options.encode()):
+        raise OSError(ctypes.get_errno(), f"mount {on}")
+
+
+def overlay_unmount(on):
+    if libc.umount2(bytes(on), 0):
+        raise OSError(ctypes.get_errno(), f"umount {on}")
 
 
 def sh(*cmd, cwd=None, ok=(0,)):
@@ -229,8 +241,7 @@ class Overlay(Backend):
         for d in self.agents(n):
             for s in ("upper", "work", "merged"):
                 (d / s).mkdir(parents=True)
-            sh("mount", "-t", "overlay", "overlay", "-o",
-               f"lowerdir={self.base},upperdir={d}/upper,workdir={d}/work", d / "merged")
+            overlay_mount(f"lowerdir={self.base},upperdir={d}/upper,workdir={d}/work", d / "merged")
 
     def join(self, dirs):
         nxt = self.home / f"base{self.gen + 1}"
@@ -243,7 +254,7 @@ class Overlay(Backend):
 
     def drop(self, dirs):
         for d in dirs:
-            sh("umount", d / "merged")
+            overlay_unmount(d / "merged")
             shutil.rmtree(d)
 
 
@@ -330,21 +341,23 @@ def timed(f, *a):
 def run(cls, src, n):
     b = cls(src)
     before = used(b.fs)
-    cold()
     t = {"fork": timed(b.fork, n)}
     dirs = b.agents(n)
+    if b.fs == "zfs":  # its cache ignores drop_caches
+        sh("zpool", "export", "swarmpool")
+        sh("zpool", "import", "-d", "/mnt", "swarmpool")
+    cold()  # after the fork, so copying backends do not start with every copy cached
     with ThreadPoolExecutor(n) as pool:
         t["work"] = timed(lambda: list(pool.map(lambda i: work(b.view(dirs[i]), i, 0), range(n))))
     disk = used(b.fs) - before
     t["join"] = timed(b.join, dirs)
+    old = [d for d in dirs if d.exists()]  # the finished generation makes way for the next
+    t["drop"] = timed(b.drop, old) if old else 0.0
     t["refork"] = timed(b.fork, n)
     nxt = b.agents(n)
     check(b.view(nxt[0]), n)
     check(b.view(nxt[-1]), n)
-    t["drop"] = timed(b.drop, nxt)
-    old = [d for d in dirs if d.exists()]
-    if old:
-        b.drop(old)
+    b.drop(nxt)
     return t, disk
 
 
@@ -353,7 +366,7 @@ def setup():
     for fs, make in (("ext4", ["mkfs.ext4", "-qF"]), ("xfs", ["mkfs.xfs", "-qf", "-m", "reflink=1"]),
                      ("btrfs", ["mkfs.btrfs", "-qf"]), ("zfs", None)):
         img = Path(f"/mnt/swarm-{fs}.img")
-        sh("truncate", "-s", "8G", img)
+        sh("truncate", "-s", "16G", img)
         (ROOT / fs).mkdir(parents=True, exist_ok=True)
         if make:
             sh(*make, img)
@@ -367,7 +380,7 @@ def report(results, agents):
     out = ["# Swarm benchmark", "",
            f"{FILES} files. Each agent reads {READS}, edits {EDITS}, adds {ADDS}, deletes {DELETES}. "
            "Median seconds; lower is better. Loop devices on one GitHub runner, so compare within this run only.", ""]
-    losses = []
+    losses, ties = [], []
     for n in agents:
         rows = results[str(n)]
         cols = PHASES + ["total", "disk MB"]
@@ -380,10 +393,14 @@ def report(results, agents):
             others = {k: v[c] for k, v in rows.items() if k != "NodusFS"}
             if ours and others:
                 best = min(others, key=others.get)
-                if ours[c] > others[best]:
-                    losses.append(f"- N={n} {c}: {ours[c]:.3f} against {best} {others[best]:.3f}")
+                line = f"- N={n} {c}: {ours[c]:.3f} against {best} {others[best]:.3f}"
+                if ours[c] > others[best] * TIE:
+                    losses.append(line)
+                elif ours[c] > others[best] / TIE:
+                    ties.append(line)
         out.append("")
-    out += ["## Where NodusFS does not win", ""] + (losses or ["None."])
+    out += ["## Where NodusFS loses", ""] + (losses or ["None."])
+    out += ["", "## Ties (within 10%)", ""] + (ties or ["None."])
     return "\n".join(out) + "\n"
 
 
@@ -411,6 +428,12 @@ def main():
                     print(errors[-1], flush=True)
                 finally:
                     subprocess.run("umount /mnt/swarm/ext4/*/*/merged", shell=True, capture_output=True)
+                    for leftover in ROOT.glob("*/*"):
+                        if leftover.name != "src" and leftover.parent.name != "zfs":
+                            if leftover.parent.name == "btrfs":
+                                for sub in leftover.iterdir():
+                                    sh("btrfs", "subvolume", "delete", sub, ok=(0, 1))
+                            shutil.rmtree(leftover, ignore_errors=True)
                     for z in sh("zfs", "list", "-Ho", "name", "-r", "swarmpool").split()[::-1]:
                         if z != "swarmpool":
                             sh("zfs", "destroy", "-R", z, ok=(0, 1))

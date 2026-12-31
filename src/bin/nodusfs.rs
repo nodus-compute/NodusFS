@@ -90,39 +90,41 @@ fn swarm(cmd: &str, a: &Args) {
     }
     let dirs: Vec<PathBuf> = a.rest.iter().map(PathBuf::from).collect();
     let _lock = nodusfs::gc::lock_store_wait(root).unwrap_or_else(|e| die(e));
-    let st = nodusfs::store::NodusStore::open(StoreConfig::new(&dir)).unwrap_or_else(|e| die(e));
-    let mut conflicted = false;
+    let open = || nodusfs::store::NodusStore::open(StoreConfig::new(&dir)).unwrap_or_else(|e| die(e));
     match cmd {
         "fork" => {
             let ns = a.req("ns");
-            let head = st.swarm_head(&ns).unwrap_or_else(|e| die(e));
-            let layer = a.opts.get("layer").map(|l| LayerId(l.clone())).or_else(|| head.clone());
-            let layer = layer.unwrap_or_else(|| die(format!("namespace {ns} is empty: pass --layer")));
-            if head.is_none() {
-                let m = st.manifest_for(&layer).unwrap_or_else(|e| die(e));
-                st.swarm_commit(&ns, (*m).clone(), None).unwrap_or_else(|e| die(e));
-            }
-            fork::fork(&st, root, &layer, &ns, &dirs, owner(a)).unwrap_or_else(|e| die(e));
+            let owner = owner(a);
+            // The usual fork finds its trees written already and never opens the store.
+            let head = std::fs::read_to_string(root.join("swarms").join(&ns).join("head")).ok();
+            let head = head.map(|h| LayerId(h.trim().to_owned()));
+            let wanted = a.opts.get("layer").map(|l| LayerId(l.clone())).or_else(|| head.clone());
+            let ready = wanted.as_ref().filter(|_| head.is_some()).and_then(|l| Some((l.clone(), fork::lowers(root, l, owner)?)));
+            let (layer, lower) = ready.unwrap_or_else(|| {
+                let st = open();
+                let head = st.swarm_head(&ns).unwrap_or_else(|e| die(e));
+                let layer = wanted.clone().or_else(|| head.clone());
+                let layer = layer.unwrap_or_else(|| die(format!("namespace {ns} is empty: pass --layer")));
+                if head.is_none() {
+                    let m = st.manifest_for(&layer).unwrap_or_else(|e| die(e));
+                    st.swarm_commit(&ns, (*m).clone(), None).unwrap_or_else(|e| die(e));
+                }
+                let lower = fork::tree_for(&st, root, &layer, owner).unwrap_or_else(|e| die(e));
+                (layer, lower)
+            });
+            fork::mount_forks(root, &layer, &ns, &lower, &dirs, owner).unwrap_or_else(|e| die(e));
         }
         "join" => {
-            for d in &dirs {
-                match fork::join(&st, root, d).unwrap_or_else(|e| die(e)) {
-                    fork::Joined::Ok { changed } => eprintln!("nodusfs: joined {} ({changed} changes)", d.display()),
-                    fork::Joined::Conflict(paths) => {
-                        eprintln!("nodusfs: conflict, {} left in place: {paths}", d.display());
-                        conflicted = true;
-                    }
-                }
+            let out = fork::join(&open(), root, &dirs).unwrap_or_else(|e| die(e));
+            eprintln!("nodusfs: joined {} forks ({} changes)", out.joined.len(), out.changes);
+            for (d, paths) in &out.conflicts {
+                eprintln!("nodusfs: conflict, {} left in place: {paths}", d.display());
+            }
+            if !out.conflicts.is_empty() {
+                std::process::exit(3);
             }
         }
-        _ => {
-            for d in &dirs {
-                fork::discard(root, d).unwrap_or_else(|e| die(e));
-            }
-        }
-    }
-    if conflicted {
-        std::process::exit(3);
+        _ => fork::discard(root, &dirs).unwrap_or_else(|e| die(e)),
     }
 }
 

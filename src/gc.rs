@@ -138,14 +138,28 @@ pub fn roots(root: &Path, keep_heads: usize) -> Result<BTreeSet<String>, FsError
     Ok(out)
 }
 
-/// Delete written-out trees (a rebuildable cache) whose layer is not kept.
+/// Delete written-out trees (a rebuildable cache) that no kept layer stacks on.
 fn prune_trees(root: &Path, keep: &BTreeSet<String>) -> Result<(), FsError> {
-    let Ok(trees) = std::fs::read_dir(root.join("trees")) else { return Ok(()) };
-    for e in trees {
-        let e = e?;
+    let trees = root.join("trees");
+    let Ok(entries) = std::fs::read_dir(&trees) else { return Ok(()) };
+    let entries = entries.collect::<Result<Vec<_>, _>>()?;
+    let kept = |name: &str| keep.iter().any(|id| name.starts_with(id.as_str()));
+    let mut used: BTreeSet<String> = BTreeSet::new();
+    for e in &entries {
         let name = e.file_name().to_string_lossy().into_owned();
-        if !keep.iter().any(|id| name.starts_with(id.as_str())) {
-            std::fs::remove_dir_all(e.path())?;
+        if name.ends_with(".lowers") && kept(&name) {
+            let list = std::fs::read_to_string(e.path())?;
+            used.extend(list.lines().filter_map(|l| Some(Path::new(l).file_name()?.to_string_lossy().into_owned())));
+            used.insert(name);
+        }
+    }
+    for e in entries {
+        if !used.contains(e.file_name().to_string_lossy().as_ref()) {
+            if e.file_type()?.is_dir() {
+                std::fs::remove_dir_all(e.path())?;
+            } else {
+                std::fs::remove_file(e.path())?;
+            }
         }
     }
     Ok(())

@@ -45,4 +45,23 @@ for gone in keep/b gone redo/old; do [ ! -e "a4/merged/$gone" ] || { echo "$gone
 [ -d a4/merged/empty ]
 [ "$(readlink a4/merged/link)" = tool ]
 "$bin" drop --store store a4
+
+# Enough generations to stack delta layers and then write a whole tree again, with deletes along the way.
+for i in $(seq 1 20); do
+    "$bin" fork --store store --ns main g
+    echo "$i" > g/merged/gen
+    echo "$i" > "g/merged/redo/$i"
+    [ "$i" = 1 ] || rm "g/merged/redo/$((i - 1))"
+    "$bin" join --store store g
+done
+"$bin" fork --store store --ns main last
+[ "$(cat last/merged/gen)" = 20 ]
+[ "$(ls last/merged/redo | sort | tr '\n' ' ')" = "20 new " ] || { ls last/merged/redo; exit 1; }
+[ ! -e last/merged/gone ] && [ ! -e last/merged/keep/b ]
+[ "$(cat last/merged/keep/c)" = two ]
+"$bin" drop --store store last
+"$bin" gc --store store --keep-heads 1
+"$bin" fork --store store --ns main after-gc
+[ "$(cat after-gc/merged/gen)" = 20 ]
+"$bin" drop --store store after-gc
 echo "swarm fork: ok"
