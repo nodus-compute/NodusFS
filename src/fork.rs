@@ -96,7 +96,7 @@ pub fn tree_for(
             Some((e.metadata().ok()?.modified().ok()?, LayerId(id)))
         })
         .collect();
-    earlier.sort_by(|a, b| b.0.cmp(&a.0));
+    earlier.sort_by_key(|a| std::cmp::Reverse(a.0));
     let stack = earlier.iter().find_map(|(_, id)| {
         let dirs = lowers(root, id, owner).filter(|d| d.len() < MAX_STACK)?;
         Some((store.manifest_for(id).ok()?, dirs))
@@ -400,6 +400,9 @@ fn changes(store: &NodusStore, dir: &Path, base: &LayerManifest) -> Result<(Vec<
     Ok((upserts.into_values().collect(), deletes))
 }
 
+/// What an entry becomes: its chunks and size, or `None` for a delete.
+type Version = Option<(Vec<crate::Addr>, u64)>;
+
 /// What `join` did with a batch.
 #[derive(Default)]
 pub struct Joined {
@@ -456,11 +459,11 @@ pub fn join(store: &NodusStore, root: &Path, dirs: &[PathBuf]) -> Result<Joined,
     let mut out = Joined::default();
     for ((ns, layer), group) in groups {
         let base = store.manifest_for(&LayerId(layer))?;
-        // Forks that agree with each other go out together. `None` is a delete.
-        let mut taken: HashMap<String, Option<(Vec<crate::Addr>, u64)>> = HashMap::new();
+        // Forks that agree with each other go out together.
+        let mut taken: HashMap<String, Version> = HashMap::new();
         let mut batch: Vec<Change> = Vec::new();
         for c in group {
-            let mine: Vec<(String, Option<(Vec<crate::Addr>, u64)>)> = c
+            let mine: Vec<(String, Version)> = c
                 .upserts
                 .iter()
                 .map(|e| (e.path.clone(), Some((e.chunks.clone(), e.size))))
