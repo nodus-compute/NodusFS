@@ -56,3 +56,22 @@ jobs:
         with:
           name: swarm-bench-generations
           path: generations.md
+
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --release --bin nodusfs
+      - name: Replay real commits as parallel agents
+        run: |
+          git clone --quiet https://github.com/BurntSushi/ripgrep /tmp/ripgrep
+          git clone --quiet https://github.com/pallets/flask /tmp/flask
+          sudo python3 bench/swarm/replay.py --bin target/release/nodusfs --out replay.md /tmp/ripgrep /tmp/flask
+      - if: always()
+        run: cat replay.md >> "$GITHUB_STEP_SUMMARY" || true
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: swarm-replay
+          path: replay.md
