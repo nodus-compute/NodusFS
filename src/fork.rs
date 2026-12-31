@@ -787,6 +787,17 @@ impl Chain {
         self.delta(root, self.squashed).with_extension("squash")
     }
 
+    /// An empty directory for a layer to be written into.
+    fn blank(&self, root: &Path, path: &Path, owner: Option<(u32, u32)>) -> Result<(), FsError> {
+        let all = root.join("deltas");
+        std::fs::create_dir_all(all.join(key(&self.ns)))?;
+        // Only root (the mounter) reaches the shared files directly.
+        std::fs::set_permissions(&all, std::fs::Permissions::from_mode(0o700))?;
+        remove_any(path)?;
+        std::fs::create_dir(path)?;
+        set_owner(path, owner)
+    }
+
     /// Lay generations `from..count`, over `squash` if given, as one layer at `to`.
     fn compose(
         &self,
