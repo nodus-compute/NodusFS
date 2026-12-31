@@ -119,17 +119,17 @@ diff -r --no-dereference out last2/merged
 
 # A publish over the network between two swarm generations is part of the next fork and checked by `join`.
 "$bin" fork --store store --ns main before
-echo stale > before/merged/gen
+echo stale > before/merged/redo/new
 echo secret > secret
 "$bin" token --secret-file secret --ns main --perm rw > token
 "$bin" serve --store store --listen 127.0.0.1:8177 --secret-file secret &
 server=$!
 for _ in $(seq 50); do "$bin" pull --url http://127.0.0.1:8177 --token-file token --root pulled --index index && break; sleep 0.1; done
-echo pushed > pulled/gen
-"$bin" push --url http://127.0.0.1:8177 --token-file token --root pulled --index index gen
+echo pushed > pulled/redo/new
+"$bin" push --url http://127.0.0.1:8177 --token-file token --root pulled --index index redo
 kill $server; wait $server || true
 "$bin" fork --store store --ns main net
-[ "$(cat net/merged/gen)" = pushed ]
+[ "$(cat net/merged/redo/new)" = pushed ]
 status=0
 "$bin" join --store store before || status=$?
 [ "$status" = 3 ] || { echo "a fork older than the push must conflict, got $status"; exit 1; }
