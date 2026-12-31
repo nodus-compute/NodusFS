@@ -36,6 +36,7 @@ jobs:
       - run: python3 proofs/prove_tree_and_net.py
       - run: python3 proofs/prove_mount.py
       - run: python3 proofs/prove_gc.py
+      - run: python3 proofs/prove_sleep_pack.py
       - name: Committed charts match the receipts
         run: |
           node scripts/render-charts.mjs

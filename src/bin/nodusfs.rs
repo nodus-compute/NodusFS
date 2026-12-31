@@ -19,8 +19,19 @@
 //!                                                 reclaim layers and chunks no head, recent head or pin uses
 //!   nodusfs pin|unpin --store DIR LAYER             keep a layer (and its chunks) through gc
 //!   nodusfs push --url URL --token-file FILE --root DIR --index FILE [--jobs N] [--max-upload-mib N] PREFIX...
+//!   nodusfs pack-seal --src DIR --out PATH [--hot-paths P1,P2] [--hot-mib 32]
+//!   nodusfs pack-wake --dest DIR [--pack FILE | --sha SHA256] [--l1 DIR] [--l2 URLS] [--l3 URL] [--hot-slab-end N] [--full]
+//!   nodusfs pack-serve --packs DIR --listen ADDR [--heads-file FILE]
+//!   nodusfs pack-bench
 
 use nodusfs::net;
+use nodusfs::pack::{
+    hydrate_full_pack_to_dir, materialize_hot_slab, seal_dir_to_sleep_pack, wake_hot_slab_to_dir,
+    FencedPackRegistry, HotSlabConfig, PackEntryInput, PackPageInput, SleepPackBuilder, PAGE_SIZE,
+};
+use nodusfs::pack_net::{
+    CommitHeadRequest, KeepAliveRangeClient, PackRangeServer, TieredPackHydrator,
+};
 use nodusfs::posix::{self, MaterializeOptions};
 use nodusfs::{LayerId, StoreConfig};
 use std::collections::HashMap;
@@ -137,8 +148,10 @@ fn owner(a: &Args) -> Option<(u32, u32)> {
 
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    let Some(cmd) = argv.first() else { die("usage: nodusfs seal|materialize|serve|token|pull|push|gc|pin|unpin ...") };
-    let a = parse(&argv[1..], &["skip-existing", "dry-run"]);
+    let Some(cmd) = argv.first() else {
+        die("usage: nodusfs seal|materialize|serve|token|pull|push|gc|pin|unpin|pack-seal|pack-wake|pack-serve|pack-bench ...")
+    };
+    let a = parse(&argv[1..], &["skip-existing", "dry-run", "full"]);
     let t = Instant::now();
     match cmd.as_str() {
         "seal" => {
@@ -252,6 +265,391 @@ fn main() {
         }
         #[cfg(target_os = "linux")]
         "fork" | "join" | "drop" => swarm(cmd, &a),
+        "pack-seal" => run_pack_seal(&a),
+        "pack-wake" => run_pack_wake(&a),
+        "pack-serve" => run_pack_serve(&a),
+        "pack-bench" => run_pack_bench(),
         _ => die(format!("unknown command {cmd}")),
     }
+}
+
+fn run_pack_seal(a: &Args) {
+    let src = PathBuf::from(a.req("src"));
+    let out_arg = PathBuf::from(a.req("out"));
+    let hot_mib = a.num("hot-mib", 32) as usize;
+    let cfg = HotSlabConfig::new(hot_mib * 1024 * 1024);
+    let hot_paths: Vec<String> = a
+        .opts
+        .get("hot-paths")
+        .map(|s| {
+            s.split(',')
+                .filter(|x| !x.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let tmp_out = if out_arg.is_dir() || out_arg.extension().and_then(|e| e.to_str()) != Some("pack") {
+        std::fs::create_dir_all(&out_arg).unwrap_or_else(|e| die(e));
+        out_arg.join(format!("sealing-{}.pack", std::process::id()))
+    } else {
+        out_arg.clone()
+    };
+
+    let mut receipt =
+        seal_dir_to_sleep_pack(&src, &hot_paths, &cfg, &tmp_out).unwrap_or_else(|e| die(e));
+    if tmp_out != out_arg {
+        let final_path = out_arg.join(format!("{}.pack", receipt.pack_sha256));
+        std::fs::rename(&tmp_out, &final_path).unwrap_or_else(|e| die(e));
+        receipt.pack_path = final_path;
+    }
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&receipt).unwrap_or_else(|e| die(e))
+    );
+}
+
+fn run_pack_wake(a: &Args) {
+    let dest = PathBuf::from(a.req("dest"));
+    let full = a.flags.iter().any(|f| f == "full");
+    let known_end = a
+        .opts
+        .get("hot-slab-end")
+        .map(|v| v.parse::<u64>().unwrap_or_else(|_| die("--hot-slab-end must be u64")));
+    let t0 = Instant::now();
+
+    if let Some(pack_file) = a.opts.get("pack") {
+        let p = std::path::Path::new(pack_file);
+        let count = if full {
+            hydrate_full_pack_to_dir(p, &dest).unwrap_or_else(|e| die(e))
+        } else {
+            wake_hot_slab_to_dir(p, known_end, &dest).unwrap_or_else(|e| die(e))
+        };
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "mode": if full { "full" } else { "hot_slab" },
+                "files_materialized": count,
+                "elapsed_ms": elapsed_ms,
+            }))
+            .unwrap()
+        );
+        return;
+    }
+
+    let sha = a.req("sha");
+    let l1 = a
+        .opts
+        .get("l1")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| dest.join(".nodus-pack-l1"));
+    let l2: Vec<String> = a
+        .opts
+        .get("l2")
+        .map(|s| {
+            s.split(',')
+                .filter(|x| !x.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let l3 = a.opts.get("l3").cloned();
+
+    let hydrator = TieredPackHydrator::new(&l1, l2, l3).unwrap_or_else(|e| die(e));
+    let session = hydrator
+        .wake_hot_slab(&sha, known_end)
+        .unwrap_or_else(|e| die(e));
+    let files = if full {
+        std::fs::create_dir_all(&dest).unwrap_or_else(|e| die(e));
+        let mut n = 0usize;
+        for entry in &session.hot_slab().manifest.entries {
+            let bytes = session.read_entry(&entry.path).unwrap_or_else(|e| die(e));
+            let out = dest.join(&entry.path);
+            if let Some(parent) = out.parent() {
+                std::fs::create_dir_all(parent).unwrap_or_else(|e| die(e));
+            }
+            std::fs::write(&out, &bytes).unwrap_or_else(|e| die(e));
+            n += 1;
+        }
+        n
+    } else {
+        materialize_hot_slab(session.hot_slab(), &dest).unwrap_or_else(|e| die(e))
+    };
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "pack_sha256": sha,
+            "wake_tier": session.wake_tier().as_str(),
+            "mode": if full { "full" } else { "hot_slab" },
+            "files_materialized": files,
+            "elapsed_ms": elapsed_ms,
+            "stats": session.stats(),
+        }))
+        .unwrap()
+    );
+}
+
+fn run_pack_serve(a: &Args) {
+    let packs_dir = PathBuf::from(a.req("packs"));
+    let listen = a.req("listen");
+    let reg = match a.opts.get("heads-file") {
+        Some(p) => FencedPackRegistry::open(std::path::Path::new(p)).unwrap_or_else(|e| die(e)),
+        None => FencedPackRegistry::open(&packs_dir.join("fenced_heads.json"))
+            .unwrap_or_else(|e| die(e)),
+    };
+    eprintln!("nodusfs: pack-serve {} on {listen}", packs_dir.display());
+    PackRangeServer::new(packs_dir, Arc::new(reg))
+        .serve(&listen)
+        .unwrap_or_else(|e| die(e));
+}
+
+fn synth_hot_code_bytes(len: usize, seed: usize) -> Vec<u8> {
+    let lines = [
+        b"import os, sys, json, torch\n".as_slice(),
+        b"from nodus_runtime.checkpoint import restore_working_set\n".as_slice(),
+        b"class SandboxSessionState:\n    def __init__(self, epoch: int) -> None:\n".as_slice(),
+        b"        self.epoch = epoch\n        self.ready = True\n".as_slice(),
+        b"{\"status\":\"active\",\"hot_slab\":true,\"zero_page_strip\":4096}\n".as_slice(),
+    ];
+    let mut out = Vec::with_capacity(len);
+    let mut idx = seed;
+    while out.len() < len {
+        for step in 0..8 {
+            if out.len() >= len {
+                break;
+            }
+            let line = lines[(idx + step) % lines.len()];
+            let take = (len - out.len()).min(line.len());
+            out.extend_from_slice(&line[..take]);
+        }
+        if out.len() + 16 <= len {
+            let tag = format!("# mod_{idx:010}\n");
+            let take = (len - out.len()).min(tag.len());
+            out.extend_from_slice(&tag.as_bytes()[..take]);
+        }
+        idx = idx.wrapping_add(1);
+    }
+    out
+}
+
+fn synth_cold_artifact_bytes(len: usize, seed: u64) -> Vec<u8> {
+    let mut out = Vec::with_capacity(len);
+    let mut x = seed | 1;
+    while out.len() < len {
+        // Mix structured symbol tables and binary weights so zstd level 1 exercises realistic cold data.
+        if (out.len() / 512) % 2 == 0 {
+            let take = (len - out.len()).min(64);
+            out.extend_from_slice(&b"ELF_SYM_nodus_cold_artifact_section_reloc_table_0000000000000000"[..take]);
+        } else {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let bytes = x.to_le_bytes();
+            let take = (len - out.len()).min(bytes.len());
+            out.extend_from_slice(&bytes[..take]);
+        }
+    }
+    out
+}
+
+fn run_pack_bench() {
+    use std::sync::atomic::Ordering;
+
+    let tmp = std::env::temp_dir().join(format!("nodusfs-pack-bench-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let l2_packs = tmp.join("l2_packs");
+    let l3_packs = tmp.join("l3_packs");
+    let l1_wake = tmp.join("l1_wake");
+    let full_l3_dest = tmp.join("full_l3_unpack");
+    std::fs::create_dir_all(&l2_packs).unwrap_or_else(|e| die(e));
+    std::fs::create_dir_all(&l3_packs).unwrap_or_else(|e| die(e));
+
+    // Build a 64 MiB synthetic sandbox workspace + memory image:
+    // - 24 MiB zero pages (16 MiB sparse memory pages + 8 MiB zeroed heap file)
+    // - 20 MiB hot working-set code / venv / state
+    // - 20 MiB cold build artifacts
+    let mut builder = SleepPackBuilder::new(HotSlabConfig::default());
+
+    // 4096 x 4 KiB = 16 MiB zero memory pages.
+    for p in 0..4096u64 {
+        builder.add_page(PackPageInput {
+            page_idx: p,
+            data: [0u8; PAGE_SIZE],
+            explicit_hot: true,
+        });
+    }
+    // 8 MiB zeroed heap file -> total 24 MiB zero blocks.
+    builder
+        .add_entry(PackEntryInput {
+            path: "mem/heap_zero.bin".into(),
+            data: vec![0u8; 8 * 1024 * 1024],
+            explicit_hot: true,
+            executable: false,
+        })
+        .unwrap_or_else(|e| die(e));
+
+    // 20 MiB hot working-set files (80 x 256 KiB explicit_hot code/venv/state files).
+    for i in 0..80usize {
+        builder
+            .add_entry(PackEntryInput {
+                path: format!("workspace/venv/pkg_{i:02}.py"),
+                data: synth_hot_code_bytes(256 * 1024, i * 17 + 3),
+                explicit_hot: true,
+                executable: i == 0,
+            })
+            .unwrap_or_else(|e| die(e));
+    }
+
+    // 20 MiB cold build artifacts (20 x 1 MiB cold files).
+    for i in 0..20usize {
+        builder
+            .add_entry(PackEntryInput {
+                path: format!("target/release/artifact_{i:02}.bin"),
+                data: synth_cold_artifact_bytes(1024 * 1024, 10_000 + i as u64),
+                explicit_hot: false,
+                executable: false,
+            })
+            .unwrap_or_else(|e| die(e));
+    }
+
+    let t_seal = Instant::now();
+    let l2_tmp_pack = l2_packs.join("building.pack");
+    let mut receipt = builder
+        .write_to_file(&l2_tmp_pack)
+        .unwrap_or_else(|e| die(e));
+    let seal_ms = t_seal.elapsed().as_secs_f64() * 1000.0;
+
+    let sha = receipt.pack_sha256.clone();
+    let l2_pack_file = l2_packs.join(format!("{sha}.pack"));
+    std::fs::rename(&l2_tmp_pack, &l2_pack_file).unwrap_or_else(|e| die(e));
+    receipt.pack_path = l2_pack_file.clone();
+    let l3_pack_file = l3_packs.join(format!("{sha}.pack"));
+    std::fs::copy(&l2_pack_file, &l3_pack_file).unwrap_or_else(|e| die(e));
+
+    let l2_reg = Arc::new(
+        FencedPackRegistry::open(&tmp.join("l2_heads.json")).unwrap_or_else(|e| die(e)),
+    );
+    let l3_reg = Arc::new(FencedPackRegistry::new_in_memory());
+    let mut l2_srv = PackRangeServer::new(&l2_packs, l2_reg)
+        .spawn("127.0.0.1:0")
+        .unwrap_or_else(|e| die(e));
+    let mut l3_srv = PackRangeServer::new(&l3_packs, l3_reg)
+        .spawn("127.0.0.1:0")
+        .unwrap_or_else(|e| die(e));
+
+    // Verify monotonic fenced head commit (seq=2 -> 200 OK) and stale worker rejection (seq=1 -> 409 Conflict).
+    let mut fence_client = KeepAliveRangeClient::new(&l2_srv.base_url()).unwrap_or_else(|e| die(e));
+    fence_client
+        .commit_head(
+            "bench-sandbox-01",
+            &CommitHeadRequest {
+                seq: 2,
+                lease_id: "lease-epoch-2".into(),
+                pack_sha256: sha.clone(),
+                hot_slab_end: receipt.hot_slab_end,
+            },
+        )
+        .unwrap_or_else(|e| die(e));
+    let stale_rejected = fence_client
+        .commit_head(
+            "bench-sandbox-01",
+            &CommitHeadRequest {
+                seq: 1,
+                lease_id: "stale-worker-epoch-1".into(),
+                pack_sha256: "0".repeat(64),
+                hot_slab_end: receipt.hot_slab_end,
+            },
+        )
+        .is_err();
+
+    // 1. Measure L2 HTTP Range Hot-Slab wake latency (single Range GET) + first hot entry & zero-page read.
+    let hydrator = TieredPackHydrator::new(
+        &l1_wake,
+        vec![l2_srv.base_url()],
+        Some(l3_srv.base_url()),
+    )
+    .unwrap_or_else(|e| die(e));
+
+    let t_wake = Instant::now();
+    let session = hydrator
+        .wake_hot_slab(&sha, Some(receipt.hot_slab_end))
+        .unwrap_or_else(|e| die(e));
+    let hot_entry = session
+        .read_entry("workspace/venv/pkg_00.py")
+        .unwrap_or_else(|e| die(e));
+    let zero_page = session.read_page(0).unwrap_or_else(|e| die(e));
+    let l2_hot_slab_wake_ms = t_wake.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(hot_entry.len(), 256 * 1024);
+    assert_eq!(zero_page, [0u8; PAGE_SIZE]);
+
+    // 2. Measure lazy on-demand cold chunk Range fetch from L2.
+    let t_cold_l2 = Instant::now();
+    let cold_0 = session
+        .read_entry("target/release/artifact_00.bin")
+        .unwrap_or_else(|e| die(e));
+    let lazy_cold_l2_fetch_ms = t_cold_l2.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(cold_0.len(), 1024 * 1024);
+
+    // 3. Drop L2 server and measure transparent L2 -> L3 failover for an uncached cold artifact.
+    let l2_range_gets_total = l2_srv.server().metrics.range_gets.load(Ordering::Relaxed);
+    let l2_conflict_count = l2_srv
+        .server()
+        .metrics
+        .fenced_commits_conflict
+        .load(Ordering::Relaxed);
+    l2_srv.shutdown();
+
+    let t_failover = Instant::now();
+    let cold_19 = session
+        .read_entry("target/release/artifact_19.bin")
+        .unwrap_or_else(|e| die(e));
+    let l2_to_l3_failover_cold_fetch_ms = t_failover.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(cold_19.len(), 1024 * 1024);
+
+    // 4. Measure baseline full L3 download + full 64 MiB unpack to disk.
+    let mut l3_client = KeepAliveRangeClient::new(&l3_srv.base_url()).unwrap_or_else(|e| die(e));
+    let t_full_l3 = Instant::now();
+    let full_resp = l3_client
+        .request("GET", &format!("/packs/{sha}.pack"), &[], &[])
+        .unwrap_or_else(|e| die(e));
+    assert_eq!(full_resp.status, 200);
+    let downloaded_pack = tmp.join("l3_full_download.pack");
+    std::fs::write(&downloaded_pack, &full_resp.body).unwrap_or_else(|e| die(e));
+    let unpacked_files =
+        hydrate_full_pack_to_dir(&downloaded_pack, &full_l3_dest).unwrap_or_else(|e| die(e));
+    let full_l3_unpack_ms = t_full_l3.elapsed().as_secs_f64() * 1000.0;
+
+    let session_stats = session.stats();
+    l3_srv.shutdown();
+    let _ = std::fs::remove_dir_all(&tmp);
+
+    let compression_ratio = (receipt.logical_bytes as f64) / (receipt.total_pack_bytes as f64);
+    let speedup_x = full_l3_unpack_ms / l2_hot_slab_wake_ms.max(0.001);
+
+    let summary = serde_json::json!({
+        "pack_sha256": sha,
+        "logical_bytes": receipt.logical_bytes,
+        "zero_page_stripped_bytes": receipt.zero_stripped_bytes,
+        "hot_payload_uncompressed_bytes": receipt.hot_payload_bytes,
+        "cold_payload_uncompressed_bytes": receipt.cold_payload_bytes,
+        "hot_slab_compressed_end_bytes": receipt.hot_slab_end,
+        "total_pack_bytes": receipt.total_pack_bytes,
+        "compression_ratio": (compression_ratio * 100.0).round() / 100.0,
+        "cold_chunk_count": receipt.cold_chunk_count,
+        "seal_latency_ms": (seal_ms * 1000.0).round() / 1000.0,
+        "l2_hot_slab_wake_ms": (l2_hot_slab_wake_ms * 1000.0).round() / 1000.0,
+        "l2_wake_http_range_gets": session_stats.wake_http_range_gets,
+        "full_l3_unpack_ms": (full_l3_unpack_ms * 1000.0).round() / 1000.0,
+        "full_l3_unpacked_files": unpacked_files,
+        "wake_speedup_vs_full_l3_x": (speedup_x * 100.0).round() / 100.0,
+        "lazy_cold_l2_range_fetch_ms": (lazy_cold_l2_fetch_ms * 1000.0).round() / 1000.0,
+        "l2_to_l3_failover_cold_fetch_ms": (l2_to_l3_failover_cold_fetch_ms * 1000.0).round() / 1000.0,
+        "l2_total_range_gets_before_drop": l2_range_gets_total,
+        "l2_failovers_recorded": session_stats.l2_failovers,
+        "l3_cold_fetches_recorded": session_stats.l3_cold_fetches,
+        "stale_seq_409_conflict_rejected": stale_rejected && l2_conflict_count == 1,
+    });
+    println!("{}", serde_json::to_string_pretty(&summary).unwrap());
 }
