@@ -94,28 +94,35 @@ nodusfs fork --store STORE --ns main b1                     # the next generatio
 leaves that fork mounted. Run it after the agent has stopped. `nodusfs drop`
 discards a fork. `serve` and `mount` hold the store, so `fork` waits for them.
 
-Total seconds to fork, work, join, drop and fork the next generation
-(median of 3, one GitHub runner, loop devices; lower is better):
+Total seconds to fork, work, join, drop and fork the next generation (one
+GitHub runner, loop devices with direct I/O and cold caches; lower is better):
 
 | Tree, agents | NodusFS | overlayfs | btrfs | ZFS | XFS reflink | `cp -a` | git worktree |
 |---|---|---|---|---|---|---|---|
-| 4,000 files, 1 | **0.15** | 0.18 | 0.33 | 0.50 | 0.84 | 0.89 | 1.85 |
-| 4,000 files, 16 | **0.61** | 0.69 | 1.91 | 5.40 | 8.70 | 6.46 | 26.19 |
-| 4,000 files, 64 | **2.06** | 2.26 | 6.99 | 21.28 | 37.26 | 37.16 | 106.06 |
-| 40,000 files, 1 | **0.28** | 1.15 | 1.06 | 2.10 | | | |
-| 40,000 files, 16 | **1.09** | 2.00 | 10.40 | 28.70 | | | |
+| 4,000 files, 16 | **0.69** | 0.82 | 2.70 | 11.16 | 15.95 | 10.69 | 36.44 |
+| 4,000 files, 64 | **2.58** | 2.91 | 10.24 | 44.83 | 66.22 | 40.25 | 132.03 |
+| 40,000 files, 16 | **0.93** | 1.30 | 9.65 | 22.82 | | | |
+
+Against network filesystems (4,000 files, one run, no real network: everything
+is on one machine):
+
+| Agents | NodusFS | JuiceFS clone | NFS `cp -a` |
+|---|---|---|---|
+| 16 | **0.51** | 477.05 | 418.45 |
+
+Medians of three except the last table.
 
 Where it does not win:
 
-- **Raw reads and writes are the kernel's.** NodusFS runs on overlayfs, so it can
-  tie overlayfs there but not beat it.
-- **Cold reads on the 40,000-file tree are slower** than ZFS at 16 agents (0.88 s
-  against 0.33 s) and than overlayfs at 1 agent (0.14 s against 0.08 s).
-- **`fork` costs 1-3 ms more** than a bare mount call, the price of starting a process.
-- **Against overlayfs on the small tree the margin is 9-14%**, close to the noise
-  between runs. The clear gap is on large trees, where `join` costs what changed.
+- **Raw reads and writes are the kernel's.** NodusFS runs on overlayfs, so the
+  work phase ties overlayfs at 16 and 64 agents and cannot beat it.
+- **A single agent** reads cold files 20-30% slower than on bare overlayfs.
+- **`fork` costs a millisecond or two more** than a bare mount call: starting a process.
+- **The overlayfs margin is 11-16% on the small tree** and 29% on the large one.
+  It comes from `join`, which costs what changed.
 
-Not measured: network and cluster filesystems. Run it yourself with the
+Not measured: cluster filesystems (Ceph, Lustre, BeeGFS), cloud filesystems, and
+any of this across real machines. Run it yourself with the
 [Swarm benchmark workflow](.github/workflows/swarm-bench.yml).
 
 ## Quickstart
