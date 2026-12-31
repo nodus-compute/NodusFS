@@ -62,6 +62,14 @@ pub fn lock_store(root: &Path) -> Result<File, FsError> {
     }
 }
 
+/// Take the store's exclusive lock, waiting for whoever holds it. For short commands many agents run at once.
+pub fn lock_store_wait(root: &Path) -> Result<File, FsError> {
+    std::fs::create_dir_all(root)?;
+    let f = std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(root.join("LOCK"))?;
+    f.lock()?;
+    Ok(f)
+}
+
 /// Keep `layer` (and every chunk it uses) through gc until it is unpinned. The layer must be in the store.
 pub fn pin(root: &Path, layer: &LayerId) -> Result<(), FsError> {
     if !valid_id(&layer.0) || !root.join("layers").join(format!("{}.json", layer.0)).exists() {
@@ -118,7 +126,44 @@ pub fn roots(root: &Path, keep_heads: usize) -> Result<BTreeSet<String>, FsError
             out.extend(ids.iter().rev().take(keep_heads).map(|s| (*s).to_owned()));
         }
     }
+    // The base of every fork that still exists (`forks/` records layer and directory).
+    for e in read_dir(&root.join("forks"))? {
+        let record = std::fs::read_to_string(e.path())?;
+        let mut lines = record.lines();
+        if let (Some(layer), Some(dir)) = (lines.next(), lines.next()) {
+            if Path::new(dir).join("fork.json").exists() {
+                out.insert(layer.to_owned());
+            }
+        }
+    }
     Ok(out)
+}
+
+/// Delete written-out trees (a rebuildable cache) that no kept layer stacks on.
+fn prune_trees(root: &Path, keep: &BTreeSet<String>) -> Result<(), FsError> {
+    let trees = root.join("trees");
+    let Ok(entries) = std::fs::read_dir(&trees) else { return Ok(()) };
+    let entries = entries.collect::<Result<Vec<_>, _>>()?;
+    let kept = |name: &str| keep.iter().any(|id| name.starts_with(id.as_str()));
+    let mut used: BTreeSet<String> = BTreeSet::new();
+    for e in &entries {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.ends_with(".lowers") && kept(&name) {
+            let list = std::fs::read_to_string(e.path())?;
+            used.extend(list.lines().filter_map(|l| Some(Path::new(l).file_name()?.to_string_lossy().into_owned())));
+            used.insert(name);
+        }
+    }
+    for e in entries {
+        if !used.contains(e.file_name().to_string_lossy().as_ref()) {
+            if e.file_type()?.is_dir() {
+                std::fs::remove_dir_all(e.path())?;
+            } else {
+                std::fs::remove_file(e.path())?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A segment to rewrite: its id and the live frames (address, offset, payload length) to copy.
@@ -151,6 +196,9 @@ pub fn gc(root: &Path, opts: &GcOptions) -> Result<GcReport, FsError> {
         }
     }
     report.live_chunks = live.len();
+    if !opts.dry_run {
+        prune_trees(root, &keep)?;
+    }
 
     // Plan the segments.
     let seg_dir = root.join("segments");

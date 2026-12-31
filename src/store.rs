@@ -1810,6 +1810,19 @@ impl NodusStore {
         deletes: &[String],
         max_bytes: u64,
     ) -> Result<LayerId, FsError> {
+        self.publish_tree_from(ns, None, upserts, deletes, max_bytes)
+    }
+
+    /// `publish_tree` for a publisher that started from `since`: instead of the last writer winning, it fails with
+    /// `FsError::Conflict` if the publish would overwrite or drop anything another writer changed after `since`.
+    pub fn publish_tree_from(
+        &self,
+        ns: &str,
+        since: Option<&LayerManifest>,
+        upserts: Vec<crate::layer::EntryManifest>,
+        deletes: &[String],
+        max_bytes: u64,
+    ) -> Result<LayerId, FsError> {
         for e in &upserts {
             for c in &e.chunks {
                 if !self.has_chunk(c) {
@@ -1830,6 +1843,12 @@ impl NodusStore {
         };
         let merged = merge_overlay(base.as_deref(), &upserts, deletes);
         let entries = crate::posix::resolve(&upserts, merged)?;
+        if let (Some(since), Some(head)) = (since, base.as_deref()) {
+            let conflicts = conflicts(since, head, &entries);
+            if !conflicts.is_empty() {
+                return Err(FsError::Conflict(conflicts.join(", ")));
+            }
+        }
         let total: u64 = entries.iter().map(|e| e.size).sum();
         if total > max_bytes {
             return Err(FsError::BadLayer(format!("tree of {total} bytes exceeds the {max_bytes}-byte limit")));
@@ -1838,6 +1857,24 @@ impl NodusStore {
         let bytes = serde_json::to_vec(&manifest).unwrap();
         self.write_and_publish_head(ns, manifest, false, &bytes)
     }
+}
+
+/// Paths where the head moved away from `since` and `result` would not keep the head's version.
+fn conflicts(since: &LayerManifest, head: &LayerManifest, result: &[crate::layer::EntryManifest]) -> Vec<String> {
+    use std::collections::HashMap;
+    fn index(e: &[crate::layer::EntryManifest]) -> HashMap<&str, (&[crate::Addr], u64)> {
+        e.iter().map(|e| (e.path.as_str(), (e.chunks.as_slice(), e.size))).collect()
+    }
+    let (since, head, result) = (index(&since.entries), index(&head.entries), index(result));
+    let mut out: Vec<String> = head
+        .keys()
+        .chain(since.keys())
+        .filter(|p| head.get(*p) != since.get(*p) && result.get(*p) != head.get(*p))
+        .map(|p| (*p).to_owned())
+        .collect();
+    out.sort();
+    out.dedup();
+    out
 }
 
 pub(crate) fn merge_overlay(
@@ -1871,6 +1908,30 @@ mod tests {
 
     fn tmp() -> tempfile::TempDir {
         tempfile::tempdir().unwrap()
+    }
+
+    #[test]
+    fn publish_from_a_base_refuses_to_overwrite_or_drop_another_writers_change() {
+        let dir = tmp();
+        let store = NodusStore::open(StoreConfig::new(dir.path())).unwrap();
+        let file = |path: &str, body: &[u8]| crate::layer::EntryManifest {
+            path: path.to_owned(),
+            chunks: store.put_chunks(&[body]).unwrap(),
+            size: body.len() as u64,
+        };
+        let base = store.publish_tree("ns", vec![file("a", b"a0"), file("b", b"b0")], &[], u64::MAX).unwrap();
+        let base = store.manifest_for(&base).unwrap();
+        let publish = |upserts, deletes: &[String]| store.publish_tree_from("ns", Some(&base), upserts, deletes, u64::MAX);
+        publish(vec![file("a", b"a1")], &[]).unwrap();
+        // Another path, and the same change to the same path, both merge.
+        publish(vec![file("b", b"b1")], &[]).unwrap();
+        publish(vec![file("a", b"a1")], &[]).unwrap();
+        for (upserts, deletes) in [(vec![file("a", b"a2")], vec![]), (vec![], vec!["a".to_owned()])] {
+            assert!(matches!(publish(upserts, &deletes), Err(FsError::Conflict(p)) if p == "a"));
+        }
+        let head = store.manifest_for(&store.swarm_head("ns").unwrap().unwrap()).unwrap();
+        assert_eq!(head.lookup("a").unwrap().chunks, vec![addr_of(b"a1")]);
+        assert_eq!(head.lookup("b").unwrap().chunks, vec![addr_of(b"b1")]);
     }
 
     #[test]

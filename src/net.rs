@@ -186,7 +186,7 @@ fn err(code: u16, msg: impl std::fmt::Display) -> Reply {
 fn fs_err(e: FsError) -> Reply {
     match e {
         FsError::NotFound(m) => err(404, m),
-        FsError::BadLayer(m) => err(409, m),
+        FsError::BadLayer(m) | FsError::Conflict(m) => err(409, m),
         FsError::Corrupt(m) => err(400, m),
         FsError::Io(e) => err(500, e),
     }

@@ -1,0 +1,40 @@
+name: Swarm benchmark
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ["src/**", "bench/swarm/**", ".github/workflows/swarm-bench.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  swarm:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: agents, args: "--files 4000 --agents 1,16,64 --only 'NodusFS,overlayfs,overlayfs tuned,btrfs snapshot,zfs clone,xfs reflink,ext4 cp -a,git worktree'" }
+          # Network filesystems copy file by file over a protocol, so they run fewer agents, once.
+          - { name: network, args: "--files 4000 --agents 1,16 --reps 1 --only 'NodusFS,overlayfs,overlayfs tuned,JuiceFS clone,NFS cp -a'" }
+          - { name: large-tree, args: "--files 40000 --agents 1,16 --only 'NodusFS,overlayfs,overlayfs tuned,btrfs snapshot,zfs clone'" }
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq btrfs-progs xfsprogs zfsutils-linux nfs-kernel-server nfs-common
+      - name: JuiceFS, pinned and checksummed
+        run: |
+          base=https://github.com/juicedata/juicefs/releases/download/v1.2.3
+          curl -sSfLO $base/juicefs-1.2.3-linux-amd64.tar.gz
+          curl -sSfLO $base/checksums.txt
+          grep ' juicefs-1.2.3-linux-amd64.tar.gz$' checksums.txt | sha256sum -c
+          sudo tar -xzf juicefs-1.2.3-linux-amd64.tar.gz -C /usr/local/bin juicefs
+      - run: cargo build --release --bin nodusfs
+      - run: sudo python3 bench/swarm/bench.py --bin target/release/nodusfs --out swarm.json ${{ matrix.args }}
+      - if: always()
+        run: cat swarm.md >> "$GITHUB_STEP_SUMMARY" || true
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: swarm-bench-${{ matrix.name }}
+          path: swarm.*

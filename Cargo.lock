@@ -219,6 +219,7 @@ name = "nodusfs"
 version = "0.1.0"
 dependencies = [
  "fuser",
+ "libc",
  "memmap2",
  "serde",
  "serde_json",

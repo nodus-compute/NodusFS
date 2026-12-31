@@ -11,6 +11,10 @@
 //!                [--jobs N] [--max-mib N]
 //!   nodusfs mount --store DIR --upper DIR [--layer ID | --ns NS] [--layer-out FILE] [--publish-ns NS] [--threads N]
 //!                MOUNTPOINT                     (Linux, built with --features mount; commits on unmount)
+//!   nodusfs fork --store DIR --ns NS [--layer ID] [--owner UID:GID] DIR...
+//!                                                 one overlayfs view per agent in DIR/merged (Linux, root)
+//!   nodusfs join --store DIR DIR...                 publish each fork's changes; exit 3 on a conflict (Linux)
+//!   nodusfs drop --store DIR DIR...                 discard forks (Linux)
 //!   nodusfs gc --store DIR [--keep-heads 16] [--keep-layers ID,ID...] [--dry-run]
 //!                                                 reclaim layers and chunks no head, recent head or pin uses
 //!   nodusfs pin|unpin --store DIR LAYER             keep a layer (and its chunks) through gc
@@ -86,6 +90,62 @@ fn store(dir: &str) -> Arc<nodusfs::store::NodusStore> {
     nodusfs::store::NodusStore::open(StoreConfig::new(dir)).unwrap_or_else(|e| die(e))
 }
 
+/// `fork`, `join` and `drop` are short commands many agents run at once, so they wait for the store.
+#[cfg(target_os = "linux")]
+fn swarm(cmd: &str, a: &Args) {
+    use nodusfs::fork;
+    let dir = a.req("store");
+    let root = std::path::Path::new(&dir);
+    if a.rest.is_empty() {
+        die(format!("{cmd} needs at least one DIR"));
+    }
+    let dirs: Vec<PathBuf> = a.rest.iter().map(PathBuf::from).collect();
+    let _lock = nodusfs::gc::lock_store_wait(root).unwrap_or_else(|e| die(e));
+    let open = || nodusfs::store::NodusStore::open(StoreConfig::new(&dir)).unwrap_or_else(|e| die(e));
+    match cmd {
+        "fork" => {
+            let ns = a.req("ns");
+            let owner = owner(a);
+            // The usual fork finds its trees written already and never opens the store.
+            let head = std::fs::read_to_string(root.join("swarms").join(&ns).join("head")).ok();
+            let head = head.map(|h| LayerId(h.trim().to_owned()));
+            let wanted = a.opts.get("layer").map(|l| LayerId(l.clone())).or_else(|| head.clone());
+            let ready = wanted.as_ref().filter(|_| head.is_some()).and_then(|l| Some((l.clone(), fork::lowers(root, l, owner)?)));
+            let (layer, lower) = ready.unwrap_or_else(|| {
+                let st = open();
+                let head = st.swarm_head(&ns).unwrap_or_else(|e| die(e));
+                let layer = wanted.clone().or_else(|| head.clone());
+                let layer = layer.unwrap_or_else(|| die(format!("namespace {ns} is empty: pass --layer")));
+                if head.is_none() {
+                    let m = st.manifest_for(&layer).unwrap_or_else(|e| die(e));
+                    st.swarm_commit(&ns, (*m).clone(), None).unwrap_or_else(|e| die(e));
+                }
+                let lower = fork::tree_for(&st, root, &layer, owner).unwrap_or_else(|e| die(e));
+                (layer, lower)
+            });
+            fork::mount_forks(root, &layer, &ns, &lower, &dirs, owner).unwrap_or_else(|e| die(e));
+        }
+        "join" => {
+            let out = fork::join(&open(), root, &dirs).unwrap_or_else(|e| die(e));
+            eprintln!("nodusfs: joined {} forks ({} changes)", out.joined.len(), out.changes);
+            for (d, paths) in &out.conflicts {
+                eprintln!("nodusfs: conflict, {} left in place: {paths}", d.display());
+            }
+            if !out.conflicts.is_empty() {
+                std::process::exit(3);
+            }
+        }
+        _ => fork::discard(root, &dirs).unwrap_or_else(|e| die(e)),
+    }
+}
+
+fn owner(a: &Args) -> Option<(u32, u32)> {
+    a.opts.get("owner").map(|o| {
+        let (u, g) = o.split_once(':').unwrap_or_else(|| die("--owner is UID:GID"));
+        (u.parse().unwrap_or_else(|_| die("bad uid")), g.parse().unwrap_or_else(|_| die("bad gid")))
+    })
+}
+
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = argv.first() else {
@@ -153,10 +213,7 @@ fn main() {
             println!("{}", net::mint(a.file("secret-file").as_bytes(), &a.req("ns"), perm).unwrap_or_else(|e| die(e)));
         }
         "pull" => {
-            let owner = a.opts.get("owner").map(|o| {
-                let (u, g) = o.split_once(':').unwrap_or_else(|| die("--owner is UID:GID"));
-                (u.parse().unwrap_or_else(|_| die("bad uid")), g.parse().unwrap_or_else(|_| die("bad gid")))
-            });
+            let owner = owner(&a);
             let opts = net::PullOptions {
                 root: PathBuf::from(a.req("root")),
                 index: PathBuf::from(a.req("index")),
@@ -206,6 +263,8 @@ fn main() {
             eprintln!("nodusfs: mounted {} at {mp} in {:.3}s", layer.as_ref().map_or("an empty tree".into(), |l| l.0.clone()), t.elapsed().as_secs_f64());
             nodusfs::mount::mount(fs, std::path::Path::new(mp), a.num("threads", 4) as usize).unwrap_or_else(|e| die(e));
         }
+        #[cfg(target_os = "linux")]
+        "fork" | "join" | "drop" => swarm(cmd, &a),
         "pack-seal" => run_pack_seal(&a),
         "pack-wake" => run_pack_wake(&a),
         "pack-serve" => run_pack_serve(&a),
