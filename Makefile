@@ -1,9 +1,10 @@
-# Local-first CI (the Nodus Factory crew's standing rule): no GitHub Actions by
-# design. The gate is this Makefile: a pre-push hook runs `make verify` so every
-# push is verified at the pushed content. Install with `make hooks`.
+# The gate is `make verify`. CI runs it (.github/workflows/ci.yml); `make hooks`
+# also runs it before each push.
 
 verify:
 	cargo clippy --all-targets -- -D warnings
+	# The E4 crash test spawns target/debug/nodusfs-eval, which cargo test does not build.
+	cargo build --bins
 	cargo test
 
 bench:

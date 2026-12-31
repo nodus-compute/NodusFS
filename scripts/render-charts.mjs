@@ -2,9 +2,7 @@
 // Renders the README chart set from the committed receipts. Zero dependencies.
 //   node scripts/render-charts.mjs   ->  docs/assets/*.svg
 // Every plotted value is read from the bench/results JSONs; the only literals
-// are machine names, the pending-baselines note, and the README's stated
-// recorded-window loss (0.256x APFS, whose raw campaign receipt is not in the
-// repo; the refreshed-window ratio is computed from the committed receipt).
+// are machine names and the pending-baselines note.
 import { readFileSync, writeFileSync } from "node:fs";
 
 const ROOT = new URL("..", import.meta.url).pathname;
@@ -16,17 +14,18 @@ const smol = readJSON("bench/results/smolvm-lane.json");
 const camp = readJSON("bench/results/publish-path/publish-path-pass-campaigns.json");
 const fb = readJSON("bench/results/loss-lanes/full-battery.json");
 const ll = (n) => readJSON(`bench/results/loss-lanes/${n}.json`);
-const llA = ll("ll-A-compound"), llE = ll("ll-E-baseline-all-off");
-const llG = ll("ll-G-hw-only"), llH = ll("ll-H-par-only"), llI = ll("ll-I-regime-only");
+const llA = ll("ll-A-compound");
 
-// Style tokens (the reference chart style: light neutral canvas, flat gray
-// competitor dots, one blue accent for NodusFS, dotted leaders, faint dashed
+// Style tokens (one set per GitHub theme: flat gray competitor dots, one blue accent for NodusFS, dotted leaders, faint dashed
 // grid, generous sans-serif).
 const FONT = "'Helvetica Neue', Helvetica, Arial, sans-serif";
-const CANVAS = "#FCFCFA", INK = "#26251F", MUTED = "#7C7C74", GRAY = "#9C9C94";
-const BLUE = "#2F6BFF", GRID = "#E7E7E0", LEADER = "#B9B9B0";
+const THEMES = {
+  light: { CANVAS: "#FFFFFF", INK: "#2B2B36", MUTED: "#6B6F7D", GRAY: "#A6A9B4", BLUE: "#2F6BFF", GRID: "#E8E9EE", LEADER: "#BCBFC9" },
+  dark: { CANVAS: "#0D1117", INK: "#ECECE8", MUTED: "#9CA0AE", GRAY: "#6E7382", BLUE: "#6B96FF", GRID: "#252B36", LEADER: "#454C5A" },
+};
+let { CANVAS, INK, MUTED, GRAY, BLUE, GRID, LEADER } = THEMES.light;
 
-const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ "&": "&", "<": "<", ">": ">" }[c]));
+const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
 const r2 = (n) => Math.round(n * 100) / 100;
 const T = (x, y, s, { size = 24, fill = INK, weight = 400, anchor = "start" } = {}) =>
   `<text x="${r2(x)}" y="${r2(y)}" font-family="${FONT}" font-size="${size}" fill="${fill}"` +
@@ -98,7 +97,6 @@ const p95Opt = medAt(optRuns, 16, "per_writer_publish_p95_ms");
 const DEV = "MacBook Pro (arm64, Apple M5, 10 cores, 16 GB)";
 const PENDING = "Pending, not plotted: Archil and ZFS/btrfs snapshot rows (no measured receipts on any device yet).";
 const PENDING_SHORT = "Pending, not plotted: Archil and ZFS/btrfs snapshot rows.";
-const STATED_LOSS_RECORDED = "0.256x"; // the README's stated loss, recorded-run window
 
 const logMap = (min, max, p0, p1) => {
   const a = Math.log10(min), b = Math.log10(max);
@@ -186,11 +184,8 @@ function heroChart() {
   s.push(T(bx + 20, by + 61, `${fmtMult(ratioOf(ev, "W_MATERIALIZE", "cp_c"))} materialize vs cp -c`, { size: 24, weight: 600, fill: BLUE }));
  
   return s.join("") + footer([
-    `Device of record: ${DEV} . receipts: bench/results/eval.json (refreshed at the fixed harness).`,
-    "VM rows labeled per machine: colima (Ubuntu 24.04, 4 cores) and smolvm (Alpine 3.25, 4 cores) guests on the Factory Mac mini.",
-    "Lane receipts: bench/results/linux-lane.json (colima) . bench/results/smolvm-lane.json (smolvm).",
-    "Boot is the op that opens a session: COW view open, the checkout op for git and cp rows, open plus stat for plain filesystems.",
-    "Honesty: measured; ratios arithmetic. " + PENDING_SHORT,
+    `Measured on ${DEV}. VM rows ran on a Mac mini. Method: docs/performance.md.`,
+    PENDING_SHORT,
   ], 890) + "</svg>";
 }
 
@@ -243,23 +238,15 @@ function stripChart() {
     s.push(dot(px, yy - 4, 12, win ? BLUE : GRAY));
     if (right) s.push(T(px + 22, yy + 4, `${fmtMult(r.ratio)} ${win ? "faster" : "slower"}`, { size: 26, weight: 600, fill: win ? BLUE : MUTED }));
     else s.push(T(px - 22, yy + 4, `${fmtMult(r.ratio)} ${win ? "faster" : "slower"}`, { size: 26, weight: 600, fill: win ? BLUE : MUTED, anchor: "end" }));
-    if (r.name.startsWith("Raw 256 MiB sequential write")) {
-      yy += 44;
-      const lad = (src) => `${ratioOf(src, "W_LARGE_SEQ_WRITE", "apfs").toFixed(3)}x`;
-      s.push(T(1580, yy + 8, `attribution ladder (N=6 pairs, one quiet window): all-off ${lad(llE)}, each lever alone ${lad(llG)} / ${lad(llH)} / ${lad(llI)}, compound ${lad(llA)} = write parity`, { size: 21, fill: MUTED, anchor: "end" }));
-      s.push(T(1580, yy + 34, `the fresh full battery reads ${fmtMult(r.ratio)} . the stated loss (${STATED_LOSS_RECORDED} recorded) is closed`, { size: 21, fill: MUTED, anchor: "end" }));
-      yy += 40;
-    }
     yy += 64;
   }
  
   const fy = Math.max(1004, yy + 48);
   const H = fy + 4 * 26 + 20;
   return open_(W, H) + s.join("") + footer([
-    `Honesty: measured rows; ratios arithmetic from the same receipts. Device of record: ${DEV}.`,
-    "Receipts: bench/results/eval.json (refreshed at the fixed harness) and bench/results/loss-lanes/ (the attribution ladder and the fresh full battery).",
+    `Measured on ${DEV}; ratios are arithmetic. Method: docs/performance.md.`,
     PENDING_SHORT,
-    "The bus roundtrip's own loss (0.005x the raw socket control) has its own chart.",
+    "The bus roundtrip is slower than a raw socket echo and has its own chart.",
   ], fy) + "</svg>";
 }
 
@@ -296,9 +283,7 @@ function contextChart() {
     yy += 52;
   } 
   return s.join("") + footer([
-    `Device of record: ${DEV} . receipts: bench/results/eval.json (refreshed), bench/results/linux-lane.json (colima lane).`,
-    "Honesty: measured; ratios arithmetic.",
-    "The colima lane's tmpfs cell is not plotted: a known fixture-path defect, documented in the lane report.",
+    `Measured on ${DEV}. ext4, overlayfs and JuiceFS ran in a VM on a Mac mini.`,
   ], 604) + "</svg>";
 }
 
@@ -311,7 +296,7 @@ function busChart() {
   const s = [open_(W, H), header(
     "Swarm bus roundtrip, publish to wake to read",
     `${fmtUs(nod.median_us)} p50 . ${fmtUs(nod.p95_us)} p95 against ${fmtUs(uds.median_us)} . ${fmtUs(uds.p95_us)} for a raw UDS socket echo.`,
-    "The gap is the product: durable, deduped, journaled, and the wake bus. Lower is better. Log scale."
+    "The bus is slower because it is durable, deduped and journaled. Lower is better. Log scale."
   )];
   for (const [v, lab] of [[10, "10 µs"], [100, "100 µs"], [1000, "1 ms"], [10000, "10 ms"]]) {
     s.push(vline(x(v), 240, 480));
@@ -333,8 +318,7 @@ function busChart() {
     yy += 52;
   } 
   return s.join("") + footer([
-    `Device of record: ${DEV} . receipt: bench/results/eval.json W_BUS (refreshed). Honesty: measured.`,
-    "Earlier same-window passes: the write-path pass halved p50 to 5.9-6.8 ms; the publish-path pass holds 6.2 ms solo, 0.96x parity.",
+    `Measured on ${DEV}. Source: bench/results/eval.json.`,
   ], 544) + "</svg>";
 }
 
@@ -346,7 +330,7 @@ function publishChart() {
   const y = (v) => Y1 - v / 750 * (Y1 - Y0);
   const s = [open_(W, H), header(
     "Swarm publish scaling, aggregate msgs/s vs writers N",
-    `Past the flat curve: ${fmtMult(optCurve[16] / baseCurve[16])} at N=16 (${baseCurve[16].toFixed(1)} to ${optCurve[16].toFixed(1)} msgs/s); N=8 ${fmtMult(optCurve[8] / baseCurve[8])}, N=4 ${fmtMult(optCurve[4] / baseCurve[4])}, N=2 honest parity (${fmtMult(optCurve[2] / baseCurve[2])}).`,
+    `Throughput: ${fmtMult(optCurve[16] / baseCurve[16])} at N=16 (${baseCurve[16].toFixed(1)} to ${optCurve[16].toFixed(1)} msgs/s); N=8 ${fmtMult(optCurve[8] / baseCurve[8])}, N=4 ${fmtMult(optCurve[4] / baseCurve[4])}, N=2 parity (${fmtMult(optCurve[2] / baseCurve[2])}).`,
     "Eight alternating same-window baseline/optimized pairs (the publish-path pass), medians of 8. Higher is better."
   )];
   for (let g = 0; g <= 750; g += 250) {
@@ -378,10 +362,8 @@ function publishChart() {
   s.push(T(1316, 442, `batch 1.0 to 12.5 per fdatasync`, { size: 22, fill: MUTED }));
  
   return s.join("") + footer([
-    "Same-window A/B, eight alternating baseline/optimized pairs (the publish-path pass, Dec 28-29) . receipt: bench/results/publish-path/publish-path-pass-campaigns.json.",
-    `Device of record: ${DEV} . Honesty: measured (points and per-writer rows); ratios arithmetic.`,
-    "Baseline shape: the pre-pass default (no cohort gate, no head registry).",
-    "Earlier windows, for context: recorded run 91 to 126 msgs/s . write-path pass 227-238 flat . refreshed eval window 178.5-195.5 (pre-gate shape).",
+    `Measured on ${DEV}: eight alternating baseline/optimized pairs, medians.`,
+    "Baseline: no cohort gate, no head registry.",
   ], 826) + "</svg>";
 }
 
@@ -414,10 +396,8 @@ function dedupChart() {
   s.push(T(bx + stored / trees * maxw + 22, 410, `${fmtMult(trees / stored)} fewer bytes than the 8 trees' du . ${fmtMult(logical / stored)} vs the logical bytes`, { size: 24, weight: 600, fill: BLUE }));
  
   return s.join("") + footer([
-    `Eval check E1 re-reads all 1,600 files byte-identical, 0 mismatches . receipt: bench/results/eval.json (refreshed). Honesty: measured; ratios arithmetic.`,
-    `Device of record: ${DEV}.`,
-    "The recorded-run window (write-path-pass head) measured the same shape at 4.45x by bytes: 3.28 MB logical to 736 KB stored.",
-  ], 464) + "</svg>";
+    `Measured on ${DEV}. All 1,600 files re-read byte-identical.`,
+  ], 520) + "</svg>";
 }
 
 // ------------------------------------------------------- 7. ram tier sweep
@@ -425,8 +405,8 @@ function ramChart() {
   const W = 1680, H = 560;
   const s = [open_(W, H), header(
     "RAM tier sweep: caps exactly at budget, hit rate rises with it",
-    "The 100-file hot set starts hitting at 1 MiB; the cyclic full-set sweep stays 0% (honest LRU worst case).",
-    "Ours-only curve by design (the tier has no competitor; the scoping is stated)."
+    "The 100-file hot set starts hitting at 1 MiB; the cyclic full-set sweep stays 0% (LRU worst case).",
+    "NodusFS only: there is no comparable baseline."
   )];
   const pts = ev.timing.W_RAM.curve.points;
   const centers = [340, 840, 1340];
@@ -439,9 +419,8 @@ function ramChart() {
     s.push(T(cx, 482, `RSS ${fmtGib(p.rss_kb * 1024)} . cyclic sweep 0%`, { size: 22, fill: MUTED, anchor: "middle" }));
   }); 
   return s.join("") + footer([
-    `Receipt: bench/results/eval.json W_RAM (refreshed) . Device of record: ${DEV} . Honesty: measured.`,
-    "Eviction is demotion to disk, never loss; the store's resident bytes cap at the budget in every column.",
-  ], 500) + "</svg>";
+    `Measured on ${DEV}. Eviction moves data to disk and never loses it.`,
+  ], 525) + "</svg>";
 }
 
 const charts = {
@@ -454,9 +433,13 @@ const charts = {
   "ram-tier-sweep.svg": ramChart,
 };
 
-for (const [name, fn] of Object.entries(charts)) {
-  writeFileSync(ROOT + "docs/assets/" + name, fn());
-  console.log("wrote docs/assets/" + name);
+for (const [theme, tokens] of Object.entries(THEMES)) {
+  ({ CANVAS, INK, MUTED, GRAY, BLUE, GRID, LEADER } = tokens);
+  for (const [name, fn] of Object.entries(charts)) {
+    const out = theme === "light" ? name : name.replace(".svg", "-dark.svg");
+    writeFileSync(ROOT + "docs/assets/" + out, fn());
+    console.log("wrote docs/assets/" + out);
+  }
 }
 console.log("publish curves: baseline", NS.map((n) => r2(baseCurve[n])).join("/"), "optimized", NS.map((n) => r2(optCurve[n])).join("/"));
 console.log("per-writer p50", r2(pwBase), "->", r2(pwOpt), "| p95", r2(p95Base), "->", r2(p95Opt));

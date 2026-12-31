@@ -1,9 +1,9 @@
-// Copyright (c) 2026 Pranav Varshney and Nodus Factory contributors
+// Copyright (c) 2026 Pranav Varshney and NodusFS contributors
 // SPDX-License-Identifier: Apache-2.0
 
 //! The service seam (docs/nodusfs.md §7): `nodusfsd` serves the store over a
-//! UDS with a line-delimited JSON protocol — the same shape as the engine's
-//! versioned sidecar contract — and `NodusFsClient` is the engine-side shim.
+//! UDS with a line-delimited JSON protocol — a versioned
+//! sidecar contract — and `NodusFsClient` is the client shim.
 //! Payloads travel hex-encoded (v0: dependency-free; base64 is a v1 note).
 
 use crate::chunk::{hex, unhex};
@@ -217,7 +217,7 @@ impl LayerId {
     }
 }
 
-/// The engine-side client shim: same call shapes as `AgentView`, over UDS.
+/// The client shim: same call shapes as `AgentView`, over UDS.
 pub struct NodusFsClient {
     stream: UnixStream,
     next_id: u64,

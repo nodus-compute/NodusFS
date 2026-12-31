@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Pranav Varshney and Nodus Factory contributors
+// Copyright (c) 2026 Pranav Varshney and NodusFS contributors
 // SPDX-License-Identifier: Apache-2.0
 
 //! The per-session COW view: overlay over an immutable base layer, chunked
@@ -126,7 +126,43 @@ impl Session {
                 }
                 Ok(())
             })?;
-            let mut out = Vec::with_capacity(got.iter().map(|v| v.len()).sum());
+            // The last copy is the read lane's floor: one ordered memcpy of
+            // every served chunk into the result. Parallelize it across the
+            // same worker shape (disjoint output ranges, no lock); serial
+            // copy stays behind NODUSFS_READ_PAR_COPY=0.
+            let total: usize = got.iter().map(|v| v.len()).sum();
+            if crate::chunk::read_par_copy_enabled() && got.len() >= PAR_READ_CHUNKS {
+                let mut out = vec![0u8; total];
+                {
+                    let per = got.len().div_ceil(worker_count(got.len()));
+                    let mut rest: &mut [u8] = out.as_mut_slice();
+                    let mut i = 0usize;
+                    std::thread::scope(|s| -> Result<(), FsError> {
+                        let mut handles = Vec::new();
+                        while i < got.len() {
+                            let end = (i + per).min(got.len());
+                            let n: usize = got[i..end].iter().map(|v| v.len()).sum();
+                            let (head, tail) = rest.split_at_mut(n);
+                            rest = tail;
+                            let part: Vec<Arc<[u8]>> = got[i..end].to_vec();
+                            handles.push(s.spawn(move || {
+                                let mut o = 0usize;
+                                for v in &part {
+                                    head[o..o + v.len()].copy_from_slice(v);
+                                    o += v.len();
+                                }
+                            }));
+                            i = end;
+                        }
+                        Ok(())
+                    })?;
+                }
+                if pack_hits > 0 {
+                    self.stats.borrow_mut().pack_hits += pack_hits;
+                }
+                return Ok(out);
+            }
+            let mut out = Vec::with_capacity(total);
             for v in &got {
                 out.extend_from_slice(v);
             }

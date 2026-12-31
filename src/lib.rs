@@ -1,11 +1,11 @@
-// Copyright (c) 2026 Pranav Varshney and Nodus Factory contributors
+// Copyright (c) 2026 Pranav Varshney and NodusFS contributors
 // SPDX-License-Identifier: Apache-2.0
 
 //! NodusFS — a content-addressed, RAM-first, COW-per-session filesystem for
 //! agent workloads. Design + frozen v0 interface: `docs/nodusfs.md`.
 //!
 //! The two traits below ARE the frozen v0 interface; everything else is
-//! implementation. The engine (and any other consumer) codes against
+//! implementation. Consumers code against
 //! `AgentFs`/`AgentView` so the prototype can be swapped for the FUSE-backed
 //! mini-lane build without touching call sites.
 
@@ -216,7 +216,7 @@ pub(crate) fn worker_count(work: usize) -> usize {
 /// The frozen v0 store facade.
 pub trait AgentFs: Send + Sync {
     fn open_session(&self, base: Option<LayerId>) -> Result<Box<dyn AgentView + Send>, FsError>;
-    /// Open a session on a swarm namespace's current head (the crew room).
+    /// Open a session on a swarm namespace's current head (the swarm's shared state).
     fn swarm_open(&self, ns: &str) -> Result<Box<dyn SwarmView + Send>, FsError>;
     fn seal_snapshot(&self, root: &std::path::Path) -> Result<LayerId, FsError>;
     fn materialize(&self, layer: &LayerId, dest: &std::path::Path) -> Result<(), FsError>;

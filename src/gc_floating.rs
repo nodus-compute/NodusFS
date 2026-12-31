@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Pranav Varshney and Nodus Factory contributors
+// Copyright (c) 2026 Pranav Varshney and NodusFS contributors
 // Apache-2.0
 //
 // Content-addressed garbage collection of uncommitted floating chunks

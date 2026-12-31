@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Pranav Varshney and Nodus Factory contributors
+// Copyright (c) 2026 Pranav Varshney and NodusFS contributors
 // SPDX-License-Identifier: Apache-2.0
 
 //! The NodusFS benchmark harness (docs/nodusfs.md §8): agent-real workloads
@@ -937,7 +937,7 @@ fn run_nodusfs_phases(report: &mut Value, work: &Path, tree: &Path, big: &Path, 
         });
     }
 
-    // ---- swarm communication rows (the FS as the crew's bus) --------------
+    // ---- swarm communication rows (the FS as the swarm's bus) --------------
     {
         // The swarm namespace: a shared prompt layer, then writers exchange
         // dense payload blocks (codec-agnostic bytes with a shared prefix

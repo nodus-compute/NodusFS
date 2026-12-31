@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Pranav Varshney and Nodus Factory contributors
+// Copyright (c) 2026 Pranav Varshney and NodusFS contributors
 // SPDX-License-Identifier: Apache-2.0
 
 //! Chunking + addressing. v0: fixed 64 KiB cuts (no CDC; docs/nodusfs.md
@@ -106,6 +106,13 @@ fn hw_sha256(chunk: &[u8]) -> [u8; 32] {
     // Chunks are at most 1 MiB, far under the u32 length bound.
     unsafe { CC_SHA256(chunk.as_ptr(), chunk.len() as u32, md.as_mut_ptr()) };
     md
+}
+
+/// The read lane's final-copy switch: the parallel ordered copy serves big
+/// reads from the RAM tier without a serial memcpy floor.
+/// NODUSFS_READ_PAR_COPY=0 restores the serial extend for attribution.
+pub fn read_par_copy_enabled() -> bool {
+    std::env::var("NODUSFS_READ_PAR_COPY").as_deref() != Ok("0")
 }
 
 /// The write-time cut for a byte stream of `len` bytes: the len/8
