@@ -87,7 +87,8 @@ assert '!ancestors(p).any(|a| matches!(up.get(a), Some(Kind::File | Kind::Link))
 assert 'Ok((Kind::Exec, p)) => files.contains(p),' in rb and rb.rstrip().endswith("validate(&out)?;\n    Ok(out)\n}")
 assert rb.index('Ok((Kind::Exec, p)) => files.contains(p),') < rb.index(
     'if let Some(e) = upserts.iter().find(|e| !out.iter().any(|o| o.path == e.path)) {\n        return Err(') < rb.index('validate(&out)?;')
-pt = body(store, "pub fn publish_tree(")
+assert "self.publish_tree_from(ns, None, upserts, deletes, max_bytes)" in body(store, "pub fn publish_tree(")
+pt = body(store, "pub fn publish_tree_from(")
 assert pt.index("let entries = crate::posix::resolve(&upserts, merged)?;") < pt.index("self.write_and_publish_head(")
 assert "if total > max_bytes {" in pt
 
