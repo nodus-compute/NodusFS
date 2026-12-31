@@ -16,10 +16,17 @@ jobs:
           - { name: agents, args: "--files 4000 --agents 1,16,64" }
           - { name: large-tree, args: "--files 40000 --agents 1,16 --only 'NodusFS,overlayfs,btrfs snapshot,zfs clone'" }
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq btrfs-progs xfsprogs zfsutils-linux
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq btrfs-progs xfsprogs zfsutils-linux nfs-kernel-server nfs-common
+      - name: JuiceFS, pinned and checksummed
+        run: |
+          base=https://github.com/juicedata/juicefs/releases/download/v1.2.3
+          curl -sSfLO $base/juicefs-1.2.3-linux-amd64.tar.gz
+          curl -sSfLO $base/checksums.txt
+          grep ' juicefs-1.2.3-linux-amd64.tar.gz$' checksums.txt | sha256sum -c
+          sudo tar -xzf juicefs-1.2.3-linux-amd64.tar.gz -C /usr/local/bin juicefs
       - run: cargo build --release --bin nodusfs
       - run: sudo python3 bench/swarm/bench.py --bin target/release/nodusfs --out swarm.json ${{ matrix.args }}
       - if: always()

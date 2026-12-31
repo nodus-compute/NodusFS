@@ -258,6 +258,25 @@ class Overlay(Backend):
             shutil.rmtree(d)
 
 
+class Nfs(Copy):
+    fs, name = "nfs", "NFS cp -a"
+
+
+class Juice(Copy):
+    fs, name = "jfs", "JuiceFS clone"
+
+    def prepare(self, src):
+        self.base = self.home / "base0"
+        sh("cp", "-a", src, self.base)
+
+    def clone(self, a, b):
+        sh("juicefs", "clone", "-p", a, b)
+
+    def drop(self, dirs):
+        for d in dirs:
+            sh("juicefs", "rmr", d)
+
+
 class Git(Backend):
     name = "git worktree"
 
@@ -316,7 +335,7 @@ class Nodus(Backend):
             sh(self.binary, "drop", "--store", self.store, *left)
 
 
-BACKENDS = [Nodus, Overlay, Btrfs, Zfs, Reflink, Copy, Git]
+BACKENDS = [Nodus, Overlay, Btrfs, Zfs, Reflink, Copy, Git, Juice, Nfs]
 
 
 def used(fs):
@@ -328,6 +347,7 @@ def used(fs):
 
 
 def cold():
+    os.sync()  # twice: the first pass can leave the loop images dirty underneath
     os.sync()
     Path("/proc/sys/vm/drop_caches").write_text("3")
 
@@ -340,16 +360,16 @@ def timed(f, *a):
 
 def run(cls, src, n):
     b = cls(src)
-    before = used(b.fs)
+    before = used({"nfs": "nfs-export", "jfs": "jfs-data"}.get(b.fs, b.fs))
     t = {"fork": timed(b.fork, n)}
     dirs = b.agents(n)
     if b.fs == "zfs":  # its cache ignores drop_caches
         sh("zpool", "export", "swarmpool")
-        sh("zpool", "import", "-d", "/mnt", "swarmpool")
+        sh("zpool", "import", "-d", zfs_device, "swarmpool")
     cold()  # after the fork, so copying backends do not start with every copy cached
     with ThreadPoolExecutor(n) as pool:
         t["work"] = timed(lambda: list(pool.map(lambda i: work(b.view(dirs[i]), i, 0), range(n))))
-    disk = used(b.fs) - before
+    disk = used({"nfs": "nfs-export", "jfs": "jfs-data"}.get(b.fs, b.fs)) - before
     t["join"] = timed(b.join, dirs)
     old = [d for d in dirs if d.exists()]  # the finished generation makes way for the next
     t["drop"] = timed(b.drop, old) if old else 0.0
@@ -361,19 +381,47 @@ def run(cls, src, n):
     return t, disk
 
 
-def setup():
-    sh("umount", "-R", ROOT, ok=(0, 1, 32))
+zfs_device = ""
+
+
+def loop(name):
+    img = Path(f"/mnt/swarm-{name}.img")
+    sh("truncate", "-s", "16G", img)
+    return sh("losetup", "--find", "--show", "--direct-io=on", img).strip()
+
+
+def setup(names):
+    global zfs_device
     for fs, make in (("ext4", ["mkfs.ext4", "-qF"]), ("xfs", ["mkfs.xfs", "-qf", "-m", "reflink=1"]),
                      ("btrfs", ["mkfs.btrfs", "-qf"]), ("zfs", None)):
-        img = Path(f"/mnt/swarm-{fs}.img")
-        sh("truncate", "-s", "16G", img)
         (ROOT / fs).mkdir(parents=True, exist_ok=True)
+        device = loop(fs)
         if make:
-            sh(*make, img)
-            sh("mount", "-o", "loop", img, ROOT / fs)
+            sh(*make, device)
+            sh("mount", device, ROOT / fs)
         else:
             sh("modprobe", "zfs")
-            sh("zpool", "create", "-f", "-m", ROOT / fs, "swarmpool", img)
+            zfs_device = device
+            sh("zpool", "create", "-f", "-m", ROOT / fs, "swarmpool", device)
+    if "NFS cp -a" in names:  # an NFSv4.2 server over its own ext4 image, mounted over loopback
+        export, mnt = ROOT / "nfs-export", ROOT / "nfs"
+        for d in (export, mnt):
+            d.mkdir(exist_ok=True)
+        device = loop("nfs")
+        sh("mkfs.ext4", "-qF", device)
+        sh("mount", device, export)
+        sh("exportfs", "-o", "rw,no_root_squash,no_subtree_check,fsid=1", f"127.0.0.1:{export}")
+        sh("mount", "-t", "nfs4", f"127.0.0.1:{export}", mnt)
+    if "JuiceFS clone" in names:  # SQLite metadata and local-disk objects: no network latency at all
+        data, mnt = ROOT / "jfs-data", ROOT / "jfs"
+        for d in (data, mnt):
+            d.mkdir(exist_ok=True)
+        device = loop("jfs")
+        sh("mkfs.ext4", "-qF", device)
+        sh("mount", device, data)
+        meta = f"sqlite3://{data}/meta.db"
+        sh("juicefs", "format", "--storage", "file", "--bucket", f"{data}/objects/", "--trash-days", "0", meta, "swarm")
+        sh("juicefs", "mount", "-d", "--cache-dir", data / "cache", meta, mnt)
 
 
 def report(results, agents):
@@ -419,7 +467,7 @@ def main():
     if args.only:
         BACKENDS = [b for b in BACKENDS if b.name in args.only.split(",")]
     agents = [int(x) for x in args.agents.split(",")]
-    setup()
+    setup([b.name for b in BACKENDS])
     src = ROOT / "ext4" / "src"
     make_tree(src)
     results, errors = {}, []
