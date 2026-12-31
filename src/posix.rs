@@ -492,12 +492,14 @@ where
             Err(e) => return Err(e.into()),
         }
     }
-    files.sort_by_key(|(_, e)| std::cmp::Reverse(e.size));
+    // Path order, in one run per worker: files that are read together (a directory) then lie together on disk.
+    files.sort_by_key(|(p, _)| *p);
     let jobs = opts.jobs.max(1);
     let results: Vec<Result<BTreeMap<String, FileStat>, FsError>> = std::thread::scope(|s| {
         let handles: Vec<_> = (0..jobs)
             .map(|w| {
-                let part: Vec<&(&str, &EntryManifest)> = files.iter().skip(w).step_by(jobs).collect();
+                let run = files.len().div_ceil(jobs).max(1);
+                let part: Vec<&(&str, &EntryManifest)> = files.iter().skip(w * run).take(run).collect();
                 let (exec, make_fetch) = (&exec, &make_fetch);
                 s.spawn(move || -> Result<BTreeMap<String, FileStat>, FsError> {
                     let mut stats = BTreeMap::new();

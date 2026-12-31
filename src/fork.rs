@@ -13,7 +13,7 @@ use crate::posix::{self, MaterializeOptions};
 use crate::store::NodusStore;
 use crate::{FsError, LayerId};
 use std::collections::{HashMap, HashSet};
-use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::ffi::CString;
 
@@ -378,7 +378,9 @@ fn changes(store: &NodusStore, dir: &Path, base: &LayerManifest) -> Result<(Vec<
                 deletes.insert(p.clone());
                 stack.push((item.path(), p));
             } else if ft.is_file() {
-                let data = std::fs::read(item.path())?;
+                let mut data = Vec::new();
+                let mut file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(item.path())?;
+                std::io::Read::read_to_end(&mut file, &mut data)?;
                 let chunks = store.put_chunks(&posix::tree_chunks(&data))?;
                 put(EntryManifest { path: p.clone(), chunks, size: data.len() as u64 });
                 if m.mode() & 0o111 != 0 {
@@ -441,6 +443,9 @@ pub fn join(store: &NodusStore, root: &Path, dirs: &[PathBuf]) -> Result<Joined,
     let jobs = crate::worker_count(dirs.len());
     let read = |dir: &PathBuf| -> Result<Change, FsError> {
         let (layer, ns, owner) = record(dir)?;
+        // The agent owns its upper directory. Closing the fork to everyone but root stops it swapping a file or
+        // directory for a symlink while root reads it.
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
         let base = store.manifest_for(&layer)?;
         let (upserts, deletes) = changes(store, dir, &base)?;
         Ok(Change { dir: dir.clone(), ns, layer, owner, upserts, deletes })
