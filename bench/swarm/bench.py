@@ -405,6 +405,7 @@ def report(results, agents):
 
 
 def main():
+    global FILES, BACKENDS
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", required=True)
     ap.add_argument("--out", default="swarm.json")
@@ -414,7 +415,6 @@ def main():
     ap.add_argument("--only", help="comma-separated backend names; default all")
     args = ap.parse_args()
     Nodus.binary = str(Path(args.bin).resolve())
-    global FILES, BACKENDS
     FILES = args.files
     if args.only:
         BACKENDS = [b for b in BACKENDS if b.name in args.only.split(",")]
