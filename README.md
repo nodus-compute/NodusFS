@@ -84,8 +84,35 @@ On Linux, many agents can work on one tree at once, each in its own kernel
 overlayfs over a shared copy, and merge their changes back without overwriting
 each other. Two agents can edit different lines of the same file.
 
+### Run agents
+
+No root needed (Linux 5.11+). Start one `run` per agent, as many at once as you like:
+
 ```sh
-cargo build --release                                       # then, as root:
+cargo build --release
+nodusfs run --store ~/.nodusfs/app --from ./app -- my-agent "fix the login bug" &
+nodusfs run --store ~/.nodusfs/app --from ./app -- my-agent "add rate limiting" &
+wait
+nodusfs export --store ~/.nodusfs/app ./app-merged && git -C app-merged diff
+```
+
+Each command starts in its own view of the tree. When it succeeds, what it
+changed is merged; when it fails or conflicts, nothing is merged and the message
+says where its changes are. `--from` seeds the store the first time.
+
+- Changes under `.git` are never merged. Review the exported tree with git and
+  commit there.
+- The store must be outside `--from`, on a local filesystem, and used either by
+  root or by one ordinary user, not both.
+- On Ubuntu 23.10 and later, allow user namespaces first:
+  `sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0`. That loosens a
+  system-wide security default.
+
+### The steps on their own
+
+As root, `fork` and `join` separately, which keeps the mounts visible to every process:
+
+```sh
 nodusfs seal STORE SRC_DIR                                  # prints the layer id
 nodusfs fork --store STORE --ns main --layer LAYER a1 a2    # agents work in a1/merged, a2/merged
 nodusfs join --store STORE a1 a2                            # merges their changes as one generation
@@ -105,8 +132,9 @@ it first), which does read the whole tree. Publish before you `materialize` a
 namespace's head, and now and then in long runs: unpublished generations stay on
 disk until you do.
 
-**Security:** `fork`, `join` and `drop` run as root and read directories that
-agents wrote. This code has an integration test but no independent security review. Keep the
+**Security:** `fork`, `join` and `drop` can run as root, and read directories that
+agents wrote. `run` as an ordinary user keeps the agent's own permissions; it is
+not a sandbox. This code has an integration test but no independent security review. Keep the
 store and the directories that hold forks writable by root only, and do not rely
 on it as the only boundary around a hostile agent.
 
