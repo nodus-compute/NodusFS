@@ -362,11 +362,12 @@ fn mount_forks(
         let lowerdir: Vec<String> = lower.iter().map(|p| p.display().to_string()).collect();
         // `redirect_dir`, `metacopy` and `index` off keep the upper directory self-contained.
         let options = format!(
-            "lowerdir={},upperdir={},workdir={},redirect_dir=off,metacopy=off,index=off{}",
+            "lowerdir={},upperdir={},workdir={},metacopy=off,index=off,{}",
             lowerdir.join(":"),
             upper.display(),
             work.display(),
-            if unprivileged() { ",userxattr" } else { "" }
+            // The kernel takes no other redirect mode with `userxattr`.
+            if unprivileged() { "userxattr,redirect_dir=nofollow" } else { "redirect_dir=off" }
         );
         let record = serde_json::json!({ "layer": layer.0, "ns": ns, "owner": owner, "gen": gen, "lower": lower });
         std::fs::write(dir.join("fork.json"), record.to_string())?;
