@@ -5,7 +5,9 @@ bin=$(realpath "$1")
 t=$(mktemp -d)
 trap 'umount "$t"/a*/merged 2>/dev/null || true; rm -rf "$t"' EXIT
 cd "$t"
-mkdir -p src/keep src/gone/deep src/redo
+mkdir -p src/keep src/gone/deep src/redo src/tofile src/tolink outside
+echo x > src/tofile/x
+echo x > src/tolink/x
 echo one > src/keep/a
 echo two > src/keep/b
 echo x > src/gone/deep/f
@@ -23,6 +25,10 @@ chmod +x a1/merged/tool
 mv a1/merged/keep/b a1/merged/keep/c
 rm a1/merged/link
 ln -s tool a1/merged/link
+# Directories replaced by a file and by a symlink that leads out of the tree.
+rm -rf a1/merged/tofile a1/merged/tolink
+echo file > a1/merged/tofile
+ln -s "$t/outside" a1/merged/tolink
 echo mine > a2/merged/only-a2
 echo clash > a3/merged/keep/a
 
@@ -40,6 +46,9 @@ want keep/a changed
 want keep/c two
 want redo/new new
 want only-a2 mine
+want tofile file
+[ "$(readlink a4/merged/tolink)" = "$t/outside" ]
+[ -z "$(ls -A outside)" ] || { echo "wrote outside the tree"; exit 1; }
 for gone in keep/b gone redo/old; do [ ! -e "a4/merged/$gone" ] || { echo "$gone should be gone"; exit 1; }; done
 [ -x a4/merged/tool ]
 [ -d a4/merged/empty ]

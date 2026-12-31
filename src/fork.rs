@@ -184,6 +184,12 @@ fn write_delta(
     for e in &old.entries {
         let (kind, p) = posix::classify(&e.path)?;
         if new.lookup(&e.path).is_none() {
+            // Below a path that is now a file or symlink, the new entry already hides the old contents.
+            let replaced = std::iter::successors(p.rsplit_once('/'), |(q, _)| q.rsplit_once('/'))
+                .any(|(q, _)| new.lookup(q).is_some() || new.lookup(&format!("{}{q}", posix::LINK)).is_some());
+            if replaced {
+                continue;
+            }
             if present.contains(p) {
                 if kind == posix::Kind::Exec {
                     changed.insert(p);
@@ -289,8 +295,8 @@ pub fn mount_forks(
         );
         let record = serde_json::json!({ "layer": layer.0, "ns": ns, "owner": owner });
         std::fs::write(dir.join("fork.json"), record.to_string())?;
-        // Keeps gc from removing the layer and its trees while the fork exists.
-        std::fs::write(record_path(root, &dir), format!("{}\n{}\n", layer.0, dir.display()))?;
+        // What `join` trusts, and what keeps gc from removing the layer and its trees while the fork exists.
+        std::fs::write(record_path(root, &dir), format!("{}\n{}\n{record}\n", layer.0, dir.display()))?;
         mount_overlay(&options, &merged)?;
     }
     Ok(())
@@ -298,15 +304,19 @@ pub fn mount_forks(
 
 type Record = (LayerId, String, Option<(u32, u32)>);
 
-fn record(dir: &Path) -> Result<Record, FsError> {
-    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("fork.json"))?)
-        .map_err(|e| bad(format!("fork.json: {e}")))?;
+/// The store's own record of the fork at `dir`. `<dir>/fork.json` is only a marker: whoever can write the parent of
+/// `dir` could forge it.
+fn record(root: &Path, dir: &Path) -> Result<Record, FsError> {
+    let not_a_fork = || bad(format!("{}: not a fork", dir.display()));
+    let text = std::fs::read_to_string(record_path(root, &dir.canonicalize()?)).map_err(|_| not_a_fork())?;
+    let v: serde_json::Value =
+        serde_json::from_str(text.lines().nth(2).ok_or_else(not_a_fork)?).map_err(|_| not_a_fork())?;
     match (v["layer"].as_str(), v["ns"].as_str()) {
         (Some(l), Some(ns)) => {
             let owner = v["owner"][0].as_u64().zip(v["owner"][1].as_u64()).map(|(u, g)| (u as u32, g as u32));
             Ok((LayerId(l.to_owned()), ns.to_owned(), owner))
         }
-        _ => Err(bad(format!("{}: not a fork", dir.display()))),
+        _ => Err(not_a_fork()),
     }
 }
 
@@ -319,7 +329,7 @@ pub fn discard(root: &Path, dirs: &[PathBuf]) -> Result<(), FsError> {
                 s.spawn(move || -> Result<(), FsError> {
                     for dir in dirs.iter().skip(w).step_by(jobs) {
                         let dir = dir.canonicalize()?;
-                        record(&dir)?;
+                        record(root, &dir)?;
                         unmount(&dir.join("merged"))?;
                         std::fs::remove_dir_all(&dir)?;
                         let _ = std::fs::remove_file(record_path(root, &dir));
@@ -330,6 +340,16 @@ pub fn discard(root: &Path, dirs: &[PathBuf]) -> Result<(), FsError> {
             .collect();
         handles.into_iter().try_for_each(|h| h.join().unwrap())
     })
+}
+
+/// Open `path` only if its last component is not a symlink. Reached through `/proc/self/fd`, the components before
+/// it are already pinned by an open descriptor.
+fn open_nofollow(path: &Path, flags: i32) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | flags).open(path)
+}
+
+fn via_fd(f: &std::fs::File) -> PathBuf {
+    PathBuf::from(format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(f)))
 }
 
 fn is_opaque(path: &Path) -> bool {
@@ -355,9 +375,9 @@ fn changes(store: &NodusStore, dir: &Path, base: &LayerManifest) -> Result<(Vec<
             upserts.insert(e.path.clone(), e);
         }
     };
-    let mut stack = vec![(upper.clone(), String::new())];
-    while let Some((path, logical)) = stack.pop() {
-        for item in std::fs::read_dir(&path)? {
+    let mut stack = vec![(open_nofollow(&upper, libc::O_DIRECTORY)?, String::new())];
+    while let Some((handle, logical)) = stack.pop() {
+        for item in std::fs::read_dir(via_fd(&handle))? {
             let item = item?;
             let name = item.file_name().into_string().map_err(|n| bad(format!("name is not UTF-8: {n:?}")))?;
             let p = if logical.is_empty() { name } else { format!("{logical}/{name}") };
@@ -378,10 +398,13 @@ fn changes(store: &NodusStore, dir: &Path, base: &LayerManifest) -> Result<(Vec<
                 }
                 deletes.insert(format!("{}{p}", posix::LINK));
                 deletes.insert(p.clone());
-                stack.push((item.path(), p));
+                stack.push((open_nofollow(&item.path(), libc::O_DIRECTORY)?, p));
             } else if ft.is_file() {
                 let mut data = Vec::new();
-                let mut file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(item.path())?;
+                let mut file = open_nofollow(&item.path(), 0)?;
+                if !file.metadata()?.is_file() {
+                    return Err(bad(format!("{p}: changed while being joined")));
+                }
                 std::io::Read::read_to_end(&mut file, &mut data)?;
                 let chunks = store.put_chunks(&posix::tree_chunks(&data))?;
                 put(EntryManifest { path: p.clone(), chunks, size: data.len() as u64 });
@@ -444,7 +467,7 @@ struct Change {
 pub fn join(store: &NodusStore, root: &Path, dirs: &[PathBuf]) -> Result<Joined, FsError> {
     let jobs = crate::worker_count(dirs.len());
     let read = |dir: &PathBuf| -> Result<Change, FsError> {
-        let (layer, ns, owner) = record(dir)?;
+        let (layer, ns, owner) = record(root, dir)?;
         // The agent owns its upper directory. Closing the fork to everyone but root stops it swapping a file or
         // directory for a symlink while root reads it.
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;

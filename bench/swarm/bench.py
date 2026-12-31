@@ -258,6 +258,41 @@ class Overlay(Backend):
             shutil.rmtree(d)
 
 
+class OverlayTuned(Overlay):
+    """The strongest join a script can do on overlayfs: stack one delta layer and move the agents' files into it,
+    copying nothing. No history, no conflict check."""
+    name = "overlayfs tuned"
+
+    def prepare(self, src):
+        super().prepare(src)
+        self.lowers = [self.base]
+
+    def fork(self, n):
+        for d in self.agents(n):
+            for s in ("upper", "work", "merged"):
+                (d / s).mkdir(parents=True)
+            lower = ":".join(map(str, self.lowers))
+            overlay_mount(f"lowerdir={lower},upperdir={d}/upper,workdir={d}/work", d / "merged")
+
+    def join(self, dirs):
+        delta = self.home / f"delta{self.gen + 1}"
+        delta.mkdir()
+
+        def move(d):
+            upper = d / "upper"
+            for at, _, files in os.walk(upper):
+                to = delta / os.path.relpath(at, upper)
+                to.mkdir(parents=True, exist_ok=True)
+                for f in files:  # a whiteout is moved like any other file
+                    os.rename(os.path.join(at, f), to / f)
+
+        with ThreadPoolExecutor(len(dirs)) as pool:
+            list(pool.map(move, dirs))
+        sh("sync", "-f", delta)
+        self.lowers.insert(0, delta)
+        self.gen += 1
+
+
 class Nfs(Copy):
     fs, name = "nfs", "NFS cp -a"
 
@@ -335,7 +370,7 @@ class Nodus(Backend):
             sh(self.binary, "drop", "--store", self.store, *left)
 
 
-BACKENDS = [Nodus, Overlay, Btrfs, Zfs, Reflink, Copy, Git, Juice, Nfs]
+BACKENDS = [Nodus, Overlay, OverlayTuned, Btrfs, Zfs, Reflink, Copy, Git, Juice, Nfs]
 
 
 def used(fs):

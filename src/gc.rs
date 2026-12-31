@@ -129,7 +129,8 @@ pub fn roots(root: &Path, keep_heads: usize) -> Result<BTreeSet<String>, FsError
     // The base of every fork that still exists (`forks/` records layer and directory).
     for e in read_dir(&root.join("forks"))? {
         let record = std::fs::read_to_string(e.path())?;
-        if let Some((layer, dir)) = record.trim_end().split_once('\n') {
+        let mut lines = record.lines();
+        if let (Some(layer), Some(dir)) = (lines.next(), lines.next()) {
             if Path::new(dir).join("fork.json").exists() {
                 out.insert(layer.to_owned());
             }
