@@ -27,6 +27,9 @@ jobs:
         run: |
           cargo build --release --bin nodusfs
           sudo tests/swarm_fork.sh target/release/nodusfs
+          # Ubuntu's AppArmor default forbids the user namespaces `run` needs.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          tests/swarm_run.sh target/release/nodusfs
 
   proofs-and-charts:
     runs-on: ubuntu-latest
