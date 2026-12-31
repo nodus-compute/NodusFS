@@ -88,13 +88,21 @@ each other.
 cargo build --release                                       # then, as root:
 nodusfs seal STORE SRC_DIR                                  # prints the layer id
 nodusfs fork --store STORE --ns main --layer LAYER a1 a2    # agents work in a1/merged, a2/merged
-nodusfs join --store STORE a1 a2                            # publishes their changes as one batch
+nodusfs join --store STORE a1 a2                            # merges their changes as one generation
 nodusfs fork --store STORE --ns main b1                     # the next generation sees them
+nodusfs publish --store STORE                               # turns joined generations into a layer
 ```
 
 `join` refuses to overwrite a path another agent changed first: it exits 3 and
 leaves that fork mounted. Run it after the agent has stopped. `nodusfs drop`
 discards a fork. `serve` and `mount` hold the store, so `fork` waits for them.
+
+`join` costs what changed, not what the tree holds: it writes the merged changes
+as one more overlay layer and checks them against the generations made since each
+fork. The content-addressed layer is built by `publish` (`serve` and `mount` run
+it first), which does read the whole tree. Publish before you `materialize` a
+namespace's head, and now and then in long runs: unpublished generations stay on
+disk until you do.
 
 **Security:** `fork`, `join` and `drop` run as root and read directories that
 agents wrote. This code has tests but no independent security review. Keep the
@@ -108,38 +116,49 @@ everything, drop the forks and fork the next generation. Lower is better.
 
 | Tree, agents | NodusFS | overlayfs, tuned script | overlayfs, simple script | btrfs | ZFS | XFS reflink | `cp -a` | git worktree |
 |---|---|---|---|---|---|---|---|---|
-| 4,000 files, 1 | 0.14 | **0.11** | 0.19 | 0.40 | 0.79 | 1.24 | 1.84 | 2.68 |
-| 4,000 files, 16 | **0.42** | 0.44 | 0.49 | 2.67 | 9.37 | 13.16 | 8.70 | 27.50 |
-| 4,000 files, 64 | **1.48** | 1.64 | 1.68 | 8.45 | 37.85 | 55.60 | 37.10 | 110.36 |
-| 40,000 files, 1 | 0.34 | **0.11** | 1.18 | 1.45 | 2.21 | | | |
-| 40,000 files, 16 | 0.74 | 0.89* | 1.55 | 11.47 | 28.87 | | | |
+| 4,000 files, 1 | 0.15 | 0.14 | 0.22 | 0.40 | 0.93 | 1.50 | 1.79 | 3.43 |
+| 4,000 files, 16 | 0.67 | 0.74 | 0.81 | 2.72 | 11.20 | 16.09 | 10.66 | 34.99 |
+| 4,000 files, 64 | 2.60 | 2.87 | 2.94 | 10.26 | 44.69 | 66.82 | 40.27 | 131.28 |
+| 40,000 files, 16 | 0.74 | 0.81 | 1.98 | 14.09 | 36.09 | | | |
+| 200,000 files, 16 | 0.58 | 0.62 | | | | | | |
+
+Time to merge 16 agents, by tree size:
+
+| Files in the tree | NodusFS | overlayfs, tuned script |
+|---|---|---|
+| 4,000 | 0.085 | 0.103 |
+| 40,000 | 0.096 | 0.105 |
+| 200,000 | 0.088 | 0.087 |
+
+Over 30 generations in a row (4,000 and 40,000 files gave the same figures), the
+median `join` took 0.12 s against the script's 0.10 s, and the slowest 0.40 s
+against 0.12 s. The slow ones are every 14th generation, when `join` links the
+stacked layers into one.
 
 Network filesystems, 4,000 files, 16 agents, with client and server on one
-machine: NodusFS 0.71 s, JuiceFS clone 622 s, NFS `cp -a` 479 s.
-
-\* Not a real lead. The tuned script's work phase measured 0.70 s here against
-0.42 s for the identical setup in the simple script, which is runner noise; its
-merge took 0.09 s against NodusFS's 0.30 s.
+machine: NodusFS 0.32 s, JuiceFS clone 367 s, NFS `cp -a` 303 s.
 
 ### Findings
 
 - **Much faster than copy and snapshot workflows.** Against btrfs, ZFS, XFS
   reflink, `cp -a`, git worktrees, NFS and JuiceFS, the gap is several times to
   several hundred times.
-- **Not faster than a well-written overlayfs script.** The tuned script moves
-  each agent's files into a new overlay layer. It ties NodusFS on the small tree
-  and is faster on the large one, because a NodusFS merge gets slower as the tree
-  grows.
+- **On par with a hand-tuned overlayfs script**, which moves each agent's files
+  into a new overlay layer. In most rows they are within 10% of each other.
 - **What NodusFS adds over that script:** conflicts are detected instead of
-  silently overwritten, and every generation is a content-addressed layer you can
-  go back to, deduplicate, garbage collect or serve over the network.
+  silently overwritten, long chains of generations keep working, and the result
+  can be published as a content-addressed layer to deduplicate, garbage collect
+  or serve over the network.
 - **Reads and writes are the kernel's.** NodusFS runs on overlayfs, so it cannot
   be faster than overlayfs while agents work.
 
 ### How to read these numbers
 
 - One GitHub-hosted runner, loop devices with direct I/O, caches dropped before
-  the work phase. Medians of three runs; the network figures are a single run.
+  the work phase. Medians of three runs; the 200,000-file and network figures are
+  a single run.
+- The totals do not include `publish`, which the other tools have no equivalent
+  of. It has not been timed on its own.
 - Only NodusFS detects conflicts. For the other tools the benchmark script does
   the merge, and a better script would improve their totals too.
 - Not measured: cluster filesystems (Ceph, Lustre, BeeGFS), cloud filesystems,
@@ -300,7 +319,7 @@ reports unless you pass `--reap`; see [docs/performance.md](docs/performance.md)
 
 - `SwarmView` implementation of the v1 swarm design.
 - Content-defined chunking, with its own benchmark.
-- Merges whose cost depends on what changed, not on the size of the tree.
+- Publishing whose cost depends on what changed, not on the size of the tree.
 - An independent security review of the swarm commands.
 - A crates.io release.
 
