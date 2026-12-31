@@ -13,7 +13,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: agents, args: "--files 4000 --agents 1,16,64" }
+          - { name: agents, args: "--files 4000 --agents 1,16,64 --only 'NodusFS,overlayfs,btrfs snapshot,zfs clone,xfs reflink,ext4 cp -a,git worktree'" }
+          # Network filesystems copy file by file over a protocol, so they run fewer agents, once.
+          - { name: network, args: "--files 4000 --agents 1,16 --reps 1 --only 'NodusFS,overlayfs,JuiceFS clone,NFS cp -a'" }
           - { name: large-tree, args: "--files 40000 --agents 1,16 --only 'NodusFS,overlayfs,btrfs snapshot,zfs clone'" }
     runs-on: ubuntu-latest
     timeout-minutes: 150
