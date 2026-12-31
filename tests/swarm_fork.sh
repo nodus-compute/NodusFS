@@ -66,6 +66,23 @@ cat idle/merged/keep/c > copy && cat copy > idle/merged/keep/c
 echo two > check/merged/keep/c
 "$bin" join --store store check
 
+# Removing a directory must not take along files added to it since the fork was made.
+"$bin" fork --store store --ns main r1 r2
+rm -rf r1/merged/redo && mkdir r1/merged/redo
+"$bin" join --store store r1
+"$bin" fork --store store --ns main r3
+echo z > r3/merged/redo/z
+"$bin" join --store store r3
+rm -rf r2/merged/redo && mkdir r2/merged/redo
+status=0
+"$bin" join --store store r2 || status=$?
+[ "$status" = 3 ] || { echo "an old directory replacement must conflict, got $status"; exit 1; }
+"$bin" drop --store store r2
+"$bin" fork --store store --ns main r4
+[ "$(cat r4/merged/redo/z)" = z ]
+echo new > r4/merged/redo/new && rm r4/merged/redo/z
+"$bin" join --store store r4
+
 # A fork that outlives many generations is still checked against all of them.
 "$bin" fork --store store --ns main old
 echo stale > old/merged/gen

@@ -553,8 +553,9 @@ fn below<'a>(lower: &'a [PathBuf], rel: &str) -> Option<(&'a Path, std::fs::Meta
 /// unless `lower` is empty.
 fn scan(upper: &Path, lower: &[PathBuf]) -> Result<Set, FsError> {
     let mut ops = BTreeMap::new();
-    let mut stack = vec![(open_nofollow(upper, libc::O_DIRECTORY)?, String::new())];
-    while let Some((handle, logical)) = stack.pop() {
+    // With each directory: whether it hides what is below, so that nothing inside it counts as unchanged.
+    let mut stack = vec![(open_nofollow(upper, libc::O_DIRECTORY)?, String::new(), false)];
+    while let Some((handle, logical, hidden)) = stack.pop() {
         for item in std::fs::read_dir(via_fd(&handle))? {
             let item = item?;
             let name = item.file_name().into_string().map_err(|n| bad(format!("name is not UTF-8: {n:?}")))?;
@@ -565,8 +566,9 @@ fn scan(upper: &Path, lower: &[PathBuf]) -> Result<Set, FsError> {
             let op = if ft.is_char_device() && m.rdev() == 0 {
                 Op::Removed
             } else if ft.is_dir() {
-                stack.push((open_nofollow(&item.path(), libc::O_DIRECTORY)?, p.clone()));
-                Op::Dir { opaque: is_opaque(&item.path()) }
+                let opaque = is_opaque(&item.path());
+                stack.push((open_nofollow(&item.path(), libc::O_DIRECTORY)?, p.clone(), hidden || opaque));
+                Op::Dir { opaque }
             } else if ft.is_file() {
                 Op::File { exec: m.mode() & 0o111 != 0 }
             } else if ft.is_symlink() {
@@ -574,7 +576,8 @@ fn scan(upper: &Path, lower: &[PathBuf]) -> Result<Set, FsError> {
             } else {
                 return Err(bad(format!("{p}: sockets, FIFOs and devices cannot be joined")));
             };
-            let unchanged = !lower.is_empty()
+            let unchanged = !hidden
+                && !lower.is_empty()
                 && match (op, below(lower, &p)) {
                     (Op::Removed, None) => true,
                     (Op::Dir { opaque: false }, Some((_, old))) => old.is_dir(),
@@ -597,12 +600,27 @@ fn scan(upper: &Path, lower: &[PathBuf]) -> Result<Set, FsError> {
     Ok(Set { root: upper.to_path_buf(), ops })
 }
 
+/// Whether both sides leave the same thing at `p`. A replaced directory is the same only if everything in it is.
 fn same(a: &Set, b: &Set, p: &str) -> Result<bool, FsError> {
-    Ok(match (a.ops.get(p), b.ops.get(p)) {
-        (Some(&x), Some(&y)) if x == y => {
-            !matches!(x, Op::File { .. } | Op::Link) || contents(&a.root, p, x)? == contents(&b.root, p, y)?
+    let (Some(&x), Some(&y)) = (a.ops.get(p), b.ops.get(p)) else { return Ok(false) };
+    if x != y {
+        return Ok(false);
+    }
+    Ok(match x {
+        Op::File { .. } | Op::Link => contents(&a.root, p, x)? == contents(&b.root, p, y)?,
+        Op::Removed | Op::Dir { opaque: false } => true,
+        Op::Dir { opaque: true } => {
+            let prefix = format!("{p}/");
+            let inside = |s: &Set| -> Vec<String> {
+                s.ops.range(prefix.clone()..).take_while(|(q, _)| q.starts_with(&prefix)).map(|(q, _)| q.clone()).collect()
+            };
+            let names = inside(a);
+            let mut equal = names == inside(b);
+            for q in &names {
+                equal = equal && same(a, b, q)?;
+            }
+            equal
         }
-        _ => false,
     })
 }
 
