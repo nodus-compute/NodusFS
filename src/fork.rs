@@ -3,22 +3,31 @@
 
 //! Swarm forks (Linux): many agents over one shared tree, at native filesystem speed.
 //!
-//! `fork` writes a layer out once (`<store>/trees/`) and mounts a kernel overlayfs per agent over it, so reads and
-//! writes never pass through user space and every agent shares one page cache. A later generation stacks only what
-//! changed on the trees already written. `join` reads only the agents' upper directories and publishes a whole batch
-//! as one head move, refusing whatever another agent changed first. Mounting needs root.
+//! `fork` mounts a kernel overlayfs per agent over shared read-only directories, so reads and writes never pass
+//! through user space and every agent shares one page cache. `join` costs what changed, not what the tree holds: it
+//! compares only the agents' upper directories with the generations made since they forked, and writes the merged
+//! changes as one more overlay layer (a delta) that the next `fork` stacks on top. The content-addressed layer is
+//! built later, by `publish_pending`, when something needs it. Mounting needs root.
+//!
+//! State per namespace (`<store>/chains/`): the published head, the written-out tree forks stack on, and the deltas
+//! numbered by generation. Every caller holds the store's lock.
 
 use crate::layer::{EntryManifest, LayerManifest};
 use crate::posix::{self, MaterializeOptions};
 use crate::store::NodusStore;
 use crate::{FsError, LayerId};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::ffi::CString;
 
 /// Overlay layers stacked before a full tree is written again (overlayfs has its own, much higher, limit).
 const MAX_STACK: usize = 16;
+
+/// Deltas stacked before `join` publishes them and writes them into the tree. That one join costs the whole tree.
+/// Bounded by the length of the mount options, which must fit in a page.
+const MAX_DELTAS: u64 = 14;
 
 fn bad(msg: impl Into<String>) -> FsError {
     FsError::BadLayer(msg.into())
@@ -264,10 +273,11 @@ fn record_path(root: &Path, dir: &Path) -> PathBuf {
 }
 
 /// Mount one agent view in each of `dirs` over `lower` (topmost first): the agent works in `<dir>/merged`.
-pub fn mount_forks(
+fn mount_forks(
     root: &Path,
     layer: &LayerId,
     ns: &str,
+    gen: u64,
     lower: &[PathBuf],
     dirs: &[PathBuf],
     owner: Option<(u32, u32)>,
@@ -293,7 +303,7 @@ pub fn mount_forks(
             upper.display(),
             work.display()
         );
-        let record = serde_json::json!({ "layer": layer.0, "ns": ns, "owner": owner });
+        let record = serde_json::json!({ "layer": layer.0, "ns": ns, "owner": owner, "gen": gen, "lower": lower });
         std::fs::write(dir.join("fork.json"), record.to_string())?;
         // What `join` trusts, and what keeps gc from removing the layer and its trees while the fork exists.
         std::fs::write(record_path(root, &dir), format!("{}\n{}\n{record}\n", layer.0, dir.display()))?;
@@ -302,22 +312,22 @@ pub fn mount_forks(
     Ok(())
 }
 
-type Record = (LayerId, String, Option<(u32, u32)>);
+#[derive(serde::Deserialize)]
+struct Record {
+    ns: String,
+    owner: Option<(u32, u32)>,
+    /// The generation the fork was made at.
+    gen: u64,
+    /// The directories under its upper, topmost first.
+    lower: Vec<PathBuf>,
+}
 
 /// The store's own record of the fork at `dir`. `<dir>/fork.json` is only a marker: whoever can write the parent of
 /// `dir` could forge it.
 fn record(root: &Path, dir: &Path) -> Result<Record, FsError> {
     let not_a_fork = || bad(format!("{}: not a fork", dir.display()));
     let text = std::fs::read_to_string(record_path(root, &dir.canonicalize()?)).map_err(|_| not_a_fork())?;
-    let v: serde_json::Value =
-        serde_json::from_str(text.lines().nth(2).ok_or_else(not_a_fork)?).map_err(|_| not_a_fork())?;
-    match (v["layer"].as_str(), v["ns"].as_str()) {
-        (Some(l), Some(ns)) => {
-            let owner = v["owner"][0].as_u64().zip(v["owner"][1].as_u64()).map(|(u, g)| (u as u32, g as u32));
-            Ok((LayerId(l.to_owned()), ns.to_owned(), owner))
-        }
-        _ => Err(not_a_fork()),
-    }
+    serde_json::from_str(text.lines().nth(2).ok_or_else(not_a_fork)?).map_err(|_| not_a_fork())
 }
 
 /// Unmount forks and delete their directories, keeping nothing.
@@ -362,20 +372,20 @@ fn is_opaque(path: &Path) -> bool {
     n == 1 && value[0] == b'y'
 }
 
-/// The fork's changes against its base: upserts and deletes, storing the new chunks.
-fn changes(store: &NodusStore, dir: &Path, base: &LayerManifest) -> Result<(Vec<EntryManifest>, Vec<String>), FsError> {
-    let (upper, merged) = (dir.join("upper"), dir.join("merged"));
+/// What `upper` changes in `base`: upserts and deletes, storing the new chunks.
+fn changes(store: &NodusStore, upper: &Path, base: &LayerManifest) -> Result<(Vec<EntryManifest>, Vec<String>), FsError> {
+    let mut dirs: Vec<String> = Vec::new();
     let mut removed: Vec<String> = Vec::new(); // logical paths whose base contents are gone
     let mut hidden: Vec<String> = Vec::new(); // directories whose base contents are gone
     let mut upserts: HashMap<String, EntryManifest> = HashMap::new();
     let mut deletes: HashSet<String> = HashSet::new();
     let mark = |prefix: &str, p: &str| EntryManifest { path: format!("{prefix}{p}"), chunks: vec![], size: 0 };
-    let mut put = |e: EntryManifest| {
+    let put = |upserts: &mut HashMap<String, EntryManifest>, e: EntryManifest| {
         if base.lookup(&e.path).is_none_or(|b| b.chunks != e.chunks || b.size != e.size) {
             upserts.insert(e.path.clone(), e);
         }
     };
-    let mut stack = vec![(open_nofollow(&upper, libc::O_DIRECTORY)?, String::new())];
+    let mut stack = vec![(open_nofollow(upper, libc::O_DIRECTORY)?, String::new())];
     while let Some((handle, logical)) = stack.pop() {
         for item in std::fs::read_dir(via_fd(&handle))? {
             let item = item?;
@@ -390,12 +400,7 @@ fn changes(store: &NodusStore, dir: &Path, base: &LayerManifest) -> Result<(Vec<
                 if is_opaque(&item.path()) {
                     hidden.push(p.clone());
                 }
-                // A directory left empty is an entry of its own; one with contents is implied by them.
-                if std::fs::read_dir(merged.join(&p))?.next().is_none() {
-                    put(mark(posix::DIR, &p));
-                } else {
-                    deletes.insert(format!("{}{p}", posix::DIR));
-                }
+                dirs.push(p.clone());
                 deletes.insert(format!("{}{p}", posix::LINK));
                 deletes.insert(p.clone());
                 stack.push((open_nofollow(&item.path(), libc::O_DIRECTORY)?, p));
@@ -407,9 +412,9 @@ fn changes(store: &NodusStore, dir: &Path, base: &LayerManifest) -> Result<(Vec<
                 }
                 std::io::Read::read_to_end(&mut file, &mut data)?;
                 let chunks = store.put_chunks(&posix::tree_chunks(&data))?;
-                put(EntryManifest { path: p.clone(), chunks, size: data.len() as u64 });
+                put(&mut upserts, EntryManifest { path: p.clone(), chunks, size: data.len() as u64 });
                 if m.mode() & 0o111 != 0 {
-                    put(mark(posix::EXEC, &p));
+                    put(&mut upserts, mark(posix::EXEC, &p));
                 } else {
                     deletes.insert(format!("{}{p}", posix::EXEC));
                 }
@@ -417,7 +422,7 @@ fn changes(store: &NodusStore, dir: &Path, base: &LayerManifest) -> Result<(Vec<
             } else if ft.is_symlink() {
                 let target = std::fs::read_link(item.path())?.into_os_string().into_encoded_bytes();
                 let chunks = store.put_chunks(&[&target])?;
-                put(EntryManifest { path: format!("{}{p}", posix::LINK), chunks, size: target.len() as u64 });
+                put(&mut upserts, EntryManifest { path: format!("{}{p}", posix::LINK), chunks, size: target.len() as u64 });
                 deletes.insert(p.clone());
                 deletes.insert(format!("{}{p}", posix::EXEC));
             } else {
@@ -437,46 +442,428 @@ fn changes(store: &NodusStore, dir: &Path, base: &LayerManifest) -> Result<(Vec<
             }
         }
     }
+    // A directory left empty is an entry of its own; one with contents is implied by them. Deepest first, so that
+    // an empty child counts as its parent's content.
+    dirs.sort_by_key(|d| std::cmp::Reverse(d.len()));
+    let mut filled: HashSet<String> = HashSet::new();
+    for e in upserts.values() {
+        let (kind, p) = posix::classify(&e.path)?;
+        if kind != posix::Kind::Exec {
+            filled.extend(std::iter::successors(p.rsplit_once('/'), |(q, _)| q.rsplit_once('/')).map(|(a, _)| a.to_owned()));
+        }
+    }
+    for d in dirs {
+        let kept = filled.contains(&d)
+            || ["", posix::LINK, posix::DIR].iter().any(|kind| {
+                let prefix = format!("{kind}{d}/");
+                let start = base.entries.partition_point(|e| e.path.as_str() < prefix.as_str());
+                base.entries[start..].iter().take_while(|e| e.path.starts_with(&prefix)).any(|e| !deletes.contains(&e.path))
+            });
+        let path = format!("{}{d}", posix::DIR);
+        if kept {
+            deletes.insert(path);
+        } else {
+            deletes.remove(&path);
+            if base.lookup(&path).is_none() {
+                upserts.insert(path.clone(), EntryManifest { path, chunks: vec![], size: 0 });
+            }
+            filled.extend(std::iter::successors(d.rsplit_once('/'), |(q, _)| q.rsplit_once('/')).map(|(a, _)| a.to_owned()));
+        }
+    }
     let deletes = deletes.into_iter().filter(|d| base.lookup(d).is_some() && !upserts.contains_key(d)).collect();
     Ok((upserts.into_values().collect(), deletes))
 }
 
-/// What an entry becomes: its chunks and size, or `None` for a delete.
-type Version = Option<(Vec<crate::Addr>, u64)>;
+/// What an upper directory does to one path.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Op {
+    File { exec: bool },
+    Link,
+    Removed,
+    /// `opaque`: nothing below shows through. Otherwise the directory only holds other changes.
+    Dir { opaque: bool },
+}
+
+impl Op {
+    fn replaces(self) -> bool {
+        self != Op::Dir { opaque: false }
+    }
+}
+
+/// The changes in one upper (or delta) directory, by logical path. Parents sort before their contents.
+struct Set {
+    root: PathBuf,
+    ops: BTreeMap<String, Op>,
+}
+
+/// The directory holding `rel`, pinned by descriptor, and the last component.
+fn parent_under<'a>(root: &Path, rel: &'a str) -> std::io::Result<(std::fs::File, &'a str)> {
+    let mut dir = open_nofollow(root, libc::O_DIRECTORY)?;
+    let mut parts: Vec<&str> = rel.split('/').collect();
+    let name = parts.pop().unwrap_or(rel);
+    for part in parts {
+        dir = open_nofollow(&via_fd(&dir).join(part), libc::O_DIRECTORY)?;
+    }
+    Ok((dir, name))
+}
+
+/// The contents of the regular file or symlink `rel` below `root`, following no symlink on the way.
+fn contents(root: &Path, rel: &str, op: Op) -> Result<Vec<u8>, FsError> {
+    let (dir, name) = parent_under(root, rel)?;
+    let path = via_fd(&dir).join(name);
+    if op == Op::Link {
+        return Ok(std::fs::read_link(path)?.into_os_string().into_encoded_bytes());
+    }
+    let mut file = open_nofollow(&path, 0)?;
+    if !file.metadata()?.is_file() {
+        return Err(bad(format!("{rel}: changed while being joined")));
+    }
+    let mut data = Vec::new();
+    std::io::Read::read_to_end(&mut file, &mut data)?;
+    Ok(data)
+}
+
+/// What `rel` is in a stack of read-only directories, topmost first, and the directory that has it.
+fn below<'a>(lower: &'a [PathBuf], rel: &str) -> Option<(&'a Path, std::fs::Metadata)> {
+    for layer in lower {
+        let (mut path, mut opaque) = (layer.clone(), false);
+        let mut parts = rel.split('/').peekable();
+        while let Some(part) = parts.next() {
+            path.push(part);
+            let Ok(m) = std::fs::symlink_metadata(&path) else { break };
+            if m.file_type().is_char_device() && m.rdev() == 0 {
+                return None;
+            }
+            if parts.peek().is_none() {
+                return Some((layer, m));
+            }
+            if !m.is_dir() {
+                return None;
+            }
+            opaque |= is_opaque(&path);
+        }
+        if opaque {
+            return None;
+        }
+    }
+    None
+}
+
+/// Walk an upper directory. Entries that leave `lower` as it was (a file copied up but not changed) are left out,
+/// unless `lower` is empty.
+fn scan(upper: &Path, lower: &[PathBuf]) -> Result<Set, FsError> {
+    let mut ops = BTreeMap::new();
+    let mut stack = vec![(open_nofollow(upper, libc::O_DIRECTORY)?, String::new())];
+    while let Some((handle, logical)) = stack.pop() {
+        for item in std::fs::read_dir(via_fd(&handle))? {
+            let item = item?;
+            let name = item.file_name().into_string().map_err(|n| bad(format!("name is not UTF-8: {n:?}")))?;
+            let p = if logical.is_empty() { name } else { format!("{logical}/{name}") };
+            posix::check_path(&p)?;
+            let m = std::fs::symlink_metadata(item.path())?;
+            let ft = m.file_type();
+            let op = if ft.is_char_device() && m.rdev() == 0 {
+                Op::Removed
+            } else if ft.is_dir() {
+                stack.push((open_nofollow(&item.path(), libc::O_DIRECTORY)?, p.clone()));
+                Op::Dir { opaque: is_opaque(&item.path()) }
+            } else if ft.is_file() {
+                Op::File { exec: m.mode() & 0o111 != 0 }
+            } else if ft.is_symlink() {
+                Op::Link
+            } else {
+                return Err(bad(format!("{p}: sockets, FIFOs and devices cannot be joined")));
+            };
+            let unchanged = !lower.is_empty()
+                && match (op, below(lower, &p)) {
+                    (Op::Removed, None) => true,
+                    (Op::Dir { opaque: false }, Some((_, old))) => old.is_dir(),
+                    (Op::File { exec }, Some((at, old))) => {
+                        old.is_file()
+                            && old.len() == m.len()
+                            && (old.mode() & 0o111 != 0) == exec
+                            && contents(at, &p, op)? == contents(upper, &p, op)?
+                    }
+                    (Op::Link, Some((at, old))) => {
+                        old.file_type().is_symlink() && contents(at, &p, op)? == contents(upper, &p, op)?
+                    }
+                    _ => false,
+                };
+            if !unchanged {
+                ops.insert(p, op);
+            }
+        }
+    }
+    Ok(Set { root: upper.to_path_buf(), ops })
+}
+
+fn same(a: &Set, b: &Set, p: &str) -> Result<bool, FsError> {
+    Ok(match (a.ops.get(p), b.ops.get(p)) {
+        (Some(&x), Some(&y)) if x == y => {
+            !matches!(x, Op::File { .. } | Op::Link) || contents(&a.root, p, x)? == contents(&b.root, p, y)?
+        }
+        _ => false,
+    })
+}
+
+/// Paths where `mine` and `theirs` cannot both hold: different results for one path, or one side changing something
+/// below a path the other replaced.
+fn clashes(mine: &Set, theirs: &Set) -> Result<Vec<String>, FsError> {
+    let mut out = Vec::new();
+    for (p, op) in &mine.ops {
+        if let Some(other) = theirs.ops.get(p) {
+            if (op.replaces() || other.replaces()) && !same(mine, theirs, p)? {
+                out.push(p.clone());
+                continue;
+            }
+        }
+        for (i, _) in p.match_indices('/') {
+            let above = &p[..i];
+            if theirs.ops.get(above).is_some_and(|o| o.replaces()) && !same(mine, theirs, above)? {
+                out.push(p.clone());
+                break;
+            }
+        }
+        if op.replaces() && !same(mine, theirs, p)? {
+            let prefix = format!("{p}/");
+            if theirs.ops.range(prefix.clone()..).next().is_some_and(|(q, _)| q.starts_with(&prefix)) {
+                out.push(p.clone());
+            }
+        }
+    }
+    out.dedup();
+    Ok(out)
+}
+
+fn remove_any(path: &Path) -> Result<(), FsError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.is_dir() => Ok(std::fs::remove_dir_all(path)?),
+        Ok(_) => Ok(std::fs::remove_file(path)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn set_opaque(path: &Path) -> Result<(), FsError> {
+    let p = cstr(path)?;
+    // SAFETY: both strings are NUL-terminated and the value is one valid byte.
+    let r = unsafe { libc::lsetxattr(p.as_ptr(), c"trusted.overlay.opaque".as_ptr(), b"y".as_ptr().cast(), 1, 0) };
+    check(r, &format!("opaque {}", path.display()))
+}
+
+/// Lay `set` over the overlay layer at `to`, which only root has written. `newer` says `set` came after what is there
+/// (composing generations), not beside it (forks of one batch). Files are copied, never moved or linked, so nothing an
+/// agent still holds open reaches the shared layer.
+fn apply(set: &Set, to: &Path, owner: Option<(u32, u32)>, newer: bool) -> Result<(), FsError> {
+    let own = |path: &Path| -> Result<(), FsError> {
+        if let Some((u, g)) = owner {
+            std::os::unix::fs::lchown(path, Some(u), Some(g))?;
+        }
+        Ok(())
+    };
+    for (p, &op) in &set.ops {
+        // Parents sort first, so each is already a directory by the time its contents arrive.
+        let mut dir = to.to_path_buf();
+        for part in p.split('/').rev().skip(1).collect::<Vec<_>>().into_iter().rev() {
+            dir.push(part);
+            if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+                let replaced = std::fs::symlink_metadata(&dir).is_ok();
+                remove_any(&dir)?;
+                std::fs::create_dir(&dir)?;
+                set_owner(&dir, owner)?;
+                if replaced {
+                    set_opaque(&dir)?;
+                }
+            }
+        }
+        let dest = to.join(p);
+        match op {
+            Op::Dir { opaque } => {
+                let there = std::fs::symlink_metadata(&dest).ok();
+                let keep = there.as_ref().is_some_and(|m| m.is_dir())
+                    && (!opaque || (!newer && is_opaque(&dest)));
+                if !keep {
+                    let replaced = there.is_some();
+                    remove_any(&dest)?;
+                    std::fs::create_dir(&dest)?;
+                    set_owner(&dest, owner)?;
+                    if opaque || replaced {
+                        set_opaque(&dest)?;
+                    }
+                }
+            }
+            Op::Removed => {
+                remove_any(&dest)?;
+                let c = cstr(&dest)?;
+                // SAFETY: `c` is a NUL-terminated string.
+                check(unsafe { libc::mknod(c.as_ptr(), libc::S_IFCHR, 0) }, &format!("whiteout {p}"))?;
+            }
+            Op::Link => {
+                let target = contents(&set.root, p, op)?;
+                remove_any(&dest)?;
+                let target = <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(&target);
+                std::os::unix::fs::symlink(target, &dest)?;
+                own(&dest)?;
+            }
+            Op::File { exec } => {
+                let data = contents(&set.root, p, op)?;
+                remove_any(&dest)?;
+                std::fs::write(&dest, data)?;
+                std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(if exec { 0o755 } else { 0o644 }))?;
+                own(&dest)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct Chain {
+    ns: String,
+    /// The namespace head as of generation `published`.
+    head: LayerId,
+    published: u64,
+    /// Generations so far; delta `n` leads from generation `n` to `n + 1`.
+    count: u64,
+    /// New forks mount the tree of `base` (generation `cut`) under deltas `cut..count`.
+    base: LayerId,
+    cut: u64,
+}
+
+fn key(ns: &str) -> String {
+    ns.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect()
+}
+
+impl Chain {
+    fn path(root: &Path, ns: &str) -> PathBuf {
+        root.join("chains").join(format!("{}.json", key(ns)))
+    }
+
+    fn load(root: &Path, ns: &str) -> Result<Option<Chain>, FsError> {
+        match std::fs::read(Self::path(root, ns)) {
+            Ok(raw) => serde_json::from_slice(&raw).map(Some).map_err(|e| FsError::Corrupt(format!("chain {ns}: {e}"))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn save(&self, root: &Path) -> Result<(), FsError> {
+        let path = Self::path(root, &self.ns);
+        std::fs::create_dir_all(root.join("chains"))?;
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, serde_json::to_vec(self).map_err(|e| FsError::Corrupt(e.to_string()))?)?;
+        std::fs::rename(&tmp, &path)?;
+        Ok(())
+    }
+
+    fn delta(&self, root: &Path, n: u64) -> PathBuf {
+        root.join("deltas").join(key(&self.ns)).join(n.to_string())
+    }
+
+    /// An empty directory for a layer to be written into.
+    fn blank(&self, root: &Path, path: &Path, owner: Option<(u32, u32)>) -> Result<(), FsError> {
+        let all = root.join("deltas");
+        std::fs::create_dir_all(all.join(key(&self.ns)))?;
+        // Only root (the mounter) reaches the shared files directly.
+        std::fs::set_permissions(&all, std::fs::Permissions::from_mode(0o700))?;
+        remove_any(path)?;
+        std::fs::create_dir(path)?;
+        set_owner(path, owner)
+    }
+}
+
+fn head_on_disk(root: &Path, ns: &str) -> Option<LayerId> {
+    let text = std::fs::read_to_string(root.join("swarms").join(key(ns)).join("head")).ok()?;
+    Some(LayerId(text.trim().to_owned()))
+}
+
+type Open<'a> = &'a dyn Fn() -> Result<Arc<NodusStore>, FsError>;
+
+/// Someone else (a network push, a mount) moved the head: record what they changed as one more generation.
+fn follow(chain: &mut Chain, root: &Path, open: Open, owner: Option<(u32, u32)>) -> Result<(), FsError> {
+    let Some(head) = head_on_disk(root, &chain.ns) else { return Ok(()) };
+    // With unpublished generations, `publish` reports the conflict instead.
+    if head == chain.head || chain.published != chain.count {
+        return Ok(());
+    }
+    let store = open()?;
+    let (new, old) = (store.manifest_for(&head)?, store.manifest_for(&chain.head)?);
+    let delta = chain.delta(root, chain.count);
+    chain.blank(root, &delta, owner)?;
+    let opts = MaterializeOptions { owner, ..MaterializeOptions::default() };
+    write_delta(&store, &new, &old, &delta, &opts)?;
+    sync_fs(root)?;
+    chain.count += 1;
+    chain.published = chain.count;
+    chain.head = head;
+    chain.save(root)
+}
+
+/// Mount a view of the namespace's newest generation in each of `dirs`. The store is opened only for the first fork,
+/// and after someone else published. `layer` seeds an empty namespace.
+pub fn fork(
+    root: &Path,
+    open: Open,
+    ns: &str,
+    layer: Option<LayerId>,
+    owner: Option<(u32, u32)>,
+    dirs: &[PathBuf],
+) -> Result<(), FsError> {
+    // Mount options and fork records need paths that mean the same from any working directory.
+    let root = &root.canonicalize()?;
+    let head = match head_on_disk(root, ns) {
+        Some(head) => head,
+        None => {
+            let layer = layer.clone().ok_or_else(|| bad(format!("namespace {ns} is empty: pass --layer")))?;
+            let store = open()?;
+            let manifest = store.manifest_for(&layer)?;
+            store.swarm_commit(ns, (*manifest).clone(), None)?;
+            layer
+        }
+    };
+    let mut chain = match Chain::load(root, ns)? {
+        Some(chain) => chain,
+        None => Chain { ns: ns.to_owned(), head: head.clone(), published: 0, count: 0, base: head.clone(), cut: 0 },
+    };
+    if layer.is_some_and(|l| l != head && l != chain.base) {
+        return Err(bad(format!("namespace {ns} already has a head: --layer only seeds an empty one")));
+    }
+    follow(&mut chain, root, open, owner)?;
+    chain.save(root)?;
+    let trees = match lowers(root, &chain.base, owner) {
+        Some(trees) => trees,
+        None => tree_for(&*open()?, root, &chain.base, owner)?,
+    };
+    let mut lower: Vec<PathBuf> = (chain.cut..chain.count).rev().map(|n| chain.delta(root, n)).collect();
+    lower.extend(trees);
+    mount_forks(root, &chain.base, ns, chain.count, &lower, dirs, owner)
+}
 
 /// What `join` did with a batch.
 #[derive(Default)]
 pub struct Joined {
-    /// Forks published (or with nothing to publish) and discarded, and their changed entries.
+    /// Forks merged (or with nothing to merge) and discarded, and their changed paths.
     pub joined: Vec<PathBuf>,
     pub changes: usize,
     /// Forks left mounted and unchanged, with the paths another agent changed first.
     pub conflicts: Vec<(PathBuf, String)>,
 }
 
-struct Change {
-    dir: PathBuf,
-    ns: String,
-    layer: LayerId,
-    owner: Option<(u32, u32)>,
-    upserts: Vec<EntryManifest>,
-    deletes: Vec<String>,
-}
-
-/// Publish the changes of many forks, one head move per namespace and base, then discard what was published.
-pub fn join(store: &NodusStore, root: &Path, dirs: &[PathBuf]) -> Result<Joined, FsError> {
+/// Merge the changes of many forks into one new generation per namespace, then discard what was merged. Costs what
+/// the forks and the generations since them changed, except once every `MAX_DELTAS` generations.
+pub fn join(root: &Path, open: Open, dirs: &[PathBuf]) -> Result<Joined, FsError> {
+    let root = &root.canonicalize()?;
     let jobs = crate::worker_count(dirs.len());
-    let read = |dir: &PathBuf| -> Result<Change, FsError> {
-        let (layer, ns, owner) = record(root, dir)?;
-        // The agent owns its upper directory. Closing the fork to everyone but root stops it swapping a file or
-        // directory for a symlink while root reads it.
+    let read = |dir: &PathBuf| -> Result<(PathBuf, Record, Set), FsError> {
+        let record = record(root, dir)?;
+        // The agent owns its upper directory. Closing the fork to everyone but root keeps it from changing what is
+        // being merged.
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
-        let base = store.manifest_for(&layer)?;
-        let (upserts, deletes) = changes(store, dir, &base)?;
-        Ok(Change { dir: dir.clone(), ns, layer, owner, upserts, deletes })
+        let set = scan(&dir.join("upper"), &record.lower)?;
+        Ok((dir.clone(), record, set))
     };
     let read = &read;
-    let mut all: Vec<(usize, Change)> = std::thread::scope(|s| {
+    let mut all: Vec<(usize, (PathBuf, Record, Set))> = std::thread::scope(|s| {
         let handles: Vec<_> = (0..jobs)
             .map(|w| {
                 s.spawn(move || {
@@ -493,83 +880,119 @@ pub fn join(store: &NodusStore, root: &Path, dirs: &[PathBuf]) -> Result<Joined,
     // Earlier arguments win a clash.
     all.sort_by_key(|(i, _)| *i);
 
-    let mut groups: Vec<((String, String), Vec<Change>)> = Vec::new();
-    for (_, c) in all {
-        let key = (c.ns.clone(), c.layer.0.clone());
-        match groups.iter_mut().find(|(k, _)| *k == key) {
-            Some((_, g)) => g.push(c),
-            None => groups.push((key, vec![c])),
-        }
+    let mut groups: BTreeMap<String, Vec<(PathBuf, Record, Set)>> = BTreeMap::new();
+    for (_, fork) in all {
+        groups.entry(fork.1.ns.clone()).or_default().push(fork);
     }
     let mut out = Joined::default();
-    // The namespaces whose head moved, and who their trees belong to.
-    let mut moved: Vec<(String, Option<(u32, u32)>)> = Vec::new();
-    for ((ns, layer), group) in groups {
-        let base = store.manifest_for(&LayerId(layer))?;
-        // Forks that agree with each other go out together.
-        let mut taken: HashMap<String, Version> = HashMap::new();
-        let mut batch: Vec<Change> = Vec::new();
-        for c in group {
-            let mine: Vec<(String, Version)> = c
-                .upserts
-                .iter()
-                .map(|e| (e.path.clone(), Some((e.chunks.clone(), e.size))))
-                .chain(c.deletes.iter().map(|p| (p.clone(), None)))
-                .collect();
-            let clash: Vec<&str> =
-                mine.iter().filter(|(p, v)| taken.get(p).is_some_and(|t| t != v)).map(|(p, _)| p.as_str()).collect();
+    let mut grown: Vec<(Chain, Option<(u32, u32)>)> = Vec::new();
+    for (ns, group) in groups {
+        let mut chain = Chain::load(root, &ns)?.ok_or_else(|| bad(format!("namespace {ns} has no forks")))?;
+        let owner = group.first().and_then(|(_, r, _)| r.owner);
+        follow(&mut chain, root, open, owner)?;
+        let oldest = group.iter().map(|(_, r, _)| r.gen).min().unwrap_or(chain.count);
+        let since: Vec<Set> = (oldest..chain.count).map(|n| scan(&chain.delta(root, n), &[])).collect::<Result<_, _>>()?;
+        let mut batch: Vec<(PathBuf, Set)> = Vec::new();
+        for (dir, record, set) in group {
+            let mut clash: Vec<String> = Vec::new();
+            for other in since.iter().skip((record.gen - oldest) as usize).chain(batch.iter().map(|(_, s)| s)) {
+                clash.extend(clashes(&set, other)?);
+            }
             if clash.is_empty() {
-                taken.extend(mine);
-                batch.push(c);
+                batch.push((dir, set));
             } else {
-                out.conflicts.push((c.dir, clash.join(", ")));
+                clash.sort();
+                clash.dedup();
+                out.conflicts.push((dir, clash.join(", ")));
             }
         }
-        let owner = batch.first().and_then(|c| c.owner);
-        if !taken.is_empty() {
-            moved.push((ns.clone(), owner));
+        if batch.iter().any(|(_, set)| !set.ops.is_empty()) {
+            let delta = chain.delta(root, chain.count);
+            chain.blank(root, &delta, owner)?;
+            for (_, set) in &batch {
+                apply(set, &delta, owner, false)?;
+            }
+            // The layer must be on disk before the chain names it.
+            sync_fs(&delta)?;
+            chain.count += 1;
+            chain.save(root)?;
+            grown.push((chain, owner));
         }
-        let upserts: Vec<EntryManifest> = taken
-            .iter()
-            .filter_map(|(p, v)| v.as_ref().map(|(chunks, size)| EntryManifest { path: p.clone(), chunks: chunks.clone(), size: *size }))
-            .collect();
-        let deletes: Vec<String> = taken.iter().filter(|(_, v)| v.is_none()).map(|(p, _)| p.clone()).collect();
-        let together = if taken.is_empty() {
-            true
-        } else {
-            match store.publish_tree_from(&ns, Some(&base), upserts, &deletes, u64::MAX) {
-                Ok(_) => true,
-                // The head moved, or two forks clash structurally: find out which, one at a time.
-                Err(FsError::Conflict(_) | FsError::BadLayer(_)) => false,
-                Err(e) => return Err(e),
-            }
-        };
-        for c in batch {
-            let n = c.upserts.len() + c.deletes.len();
-            if !together && n > 0 {
-                match store.publish_tree_from(&ns, Some(&base), c.upserts, &c.deletes, u64::MAX) {
-                    Ok(_) => {}
-                    Err(FsError::Conflict(paths) | FsError::BadLayer(paths)) => {
-                        out.conflicts.push((c.dir, paths));
-                        continue;
-                    }
-                    Err(e) => return Err(e),
-                }
-            }
-            out.changes += n;
-            out.joined.push(c.dir);
+        for (dir, set) in batch {
+            out.changes += set.ops.values().filter(|o| o.replaces()).count();
+            out.joined.push(dir);
         }
     }
-    // Write the next generation's tree now, while the store is open, so that the next fork only mounts.
-    for (ns, owner) in moved {
-        if let Some(head) = store.swarm_head(&ns)? {
-            tree_for(store, root, &head, owner)?;
-        }
-    }
-    // Nothing is discarded until the publish is on disk.
     if !out.joined.is_empty() {
         sync_fs(root)?;
     }
     discard(root, &out.joined)?;
+    for (mut chain, owner) in grown {
+        if chain.count - chain.cut >= MAX_DELTAS {
+            compact(&mut chain, root, open, owner)?;
+        }
+    }
     Ok(out)
+}
+
+/// Build the content-addressed layer for every unpublished generation and move the head to it.
+fn publish(chain: &mut Chain, root: &Path, store: &NodusStore) -> Result<(), FsError> {
+    if chain.published == chain.count {
+        return Ok(());
+    }
+    let composed = chain.delta(root, chain.count).with_extension("publish");
+    chain.blank(root, &composed, None)?;
+    for n in chain.published..chain.count {
+        apply(&scan(&chain.delta(root, n), &[])?, &composed, None, true)?;
+    }
+    let base = store.manifest_for(&chain.head)?;
+    let (upserts, deletes) = changes(store, &composed, &base)?;
+    if !upserts.is_empty() || !deletes.is_empty() {
+        chain.head = store.publish_tree_from(&chain.ns, Some(&base), upserts, &deletes, u64::MAX)?;
+    }
+    remove_any(&composed)?;
+    chain.published = chain.count;
+    chain.save(root)
+}
+
+/// Publish every namespace's pending generations. Anything that reads heads from the store calls this first.
+pub fn publish_pending(root: &Path, store: &NodusStore) -> Result<Vec<(String, LayerId)>, FsError> {
+    let Ok(entries) = std::fs::read_dir(root.join("chains")) else { return Ok(Vec::new()) };
+    let root = root.canonicalize()?;
+    let mut out = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
+        if path.extension().is_some_and(|e| e == "json") {
+            let mut chain: Chain = serde_json::from_slice(&std::fs::read(&path)?)
+                .map_err(|e| FsError::Corrupt(format!("{}: {e}", path.display())))?;
+            publish(&mut chain, &root, store)?;
+            out.push((chain.ns, chain.head));
+        }
+    }
+    Ok(out)
+}
+
+/// Fold the stacked deltas into the written-out tree, and drop the deltas no fork needs any more.
+fn compact(chain: &mut Chain, root: &Path, open: Open, owner: Option<(u32, u32)>) -> Result<(), FsError> {
+    let store = open()?;
+    publish(chain, root, &store)?;
+    tree_for(&store, root, &chain.head, owner)?;
+    chain.base = chain.head.clone();
+    chain.cut = chain.count;
+    chain.save(root)?;
+    // A live fork still mounts, and is checked against, the deltas below its generation and after it.
+    let mut needed = chain.cut;
+    for entry in std::fs::read_dir(root.join("forks"))? {
+        let text = std::fs::read_to_string(entry?.path())?;
+        let Some(record) = text.lines().nth(2).and_then(|l| serde_json::from_str::<Record>(l).ok()) else { continue };
+        if key(&record.ns) == key(&chain.ns) {
+            let mounted = record.lower.iter().filter(|p| p.starts_with(root.join("deltas")));
+            let lowest = mounted.filter_map(|p| p.file_name()?.to_str()?.parse::<u64>().ok()).min();
+            needed = needed.min(lowest.unwrap_or(record.gen)).min(record.gen);
+        }
+    }
+    for n in 0..needed {
+        remove_any(&chain.delta(root, n))?;
+    }
+    Ok(())
 }

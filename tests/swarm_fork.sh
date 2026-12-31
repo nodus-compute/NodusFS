@@ -55,6 +55,21 @@ for gone in keep/b gone redo/old; do [ ! -e "a4/merged/$gone" ] || { echo "$gone
 [ "$(readlink a4/merged/link)" = tool ]
 "$bin" drop --store store a4
 
+# Agreeing forks are not a conflict, even when both replaced a directory; a file rewritten with the same bytes is not
+# a change, so it neither conflicts with nor undoes what another agent did.
+"$bin" fork --store store --ns main s1 s2 idle
+for d in s1 s2; do rm -rf $d/merged/redo; mkdir $d/merged/redo; echo new > $d/merged/redo/new; echo moved > $d/merged/keep/c; done
+cat idle/merged/keep/c > copy && cat copy > idle/merged/keep/c
+"$bin" join --store store s1 s2 idle
+"$bin" fork --store store --ns main check
+[ "$(cat check/merged/keep/c)" = moved ] && [ "$(cat check/merged/redo/new)" = new ]
+echo two > check/merged/keep/c
+"$bin" join --store store check
+
+# A fork that outlives many generations is still checked against all of them.
+"$bin" fork --store store --ns main old
+echo stale > old/merged/gen
+
 # Enough generations to stack delta layers and then write a whole tree again, with deletes along the way.
 for i in $(seq 1 20); do
     "$bin" fork --store store --ns main g
@@ -63,14 +78,43 @@ for i in $(seq 1 20); do
     [ "$i" = 1 ] || rm "g/merged/redo/$((i - 1))"
     "$bin" join --store store g
 done
+status=0
+"$bin" join --store store old || status=$?
+[ "$status" = 3 ] || { echo "the old fork must conflict, got $status"; exit 1; }
+[ "$(cat old/merged/gen)" = stale ]
+"$bin" drop --store store old
 "$bin" fork --store store --ns main last
 [ "$(cat last/merged/gen)" = 20 ]
 [ "$(ls last/merged/redo | sort | tr '\n' ' ')" = "20 new " ] || { ls last/merged/redo; exit 1; }
 [ ! -e last/merged/gone ] && [ ! -e last/merged/keep/b ]
 [ "$(cat last/merged/keep/c)" = two ]
 "$bin" drop --store store last
+"$bin" fork --store store --ns main last2
+# The published layer is exactly what forks see.
+"$bin" publish --store store
+"$bin" materialize store "$(cat store/swarms/main/head)" out
+diff -r --no-dereference out last2/merged
+"$bin" drop --store store last2
 "$bin" gc --store store --keep-heads 1
 "$bin" fork --store store --ns main after-gc
 [ "$(cat after-gc/merged/gen)" = 20 ]
 "$bin" drop --store store after-gc
+
+# A publish over the network between two swarm generations is part of the next fork and checked by `join`.
+"$bin" fork --store store --ns main before
+echo stale > before/merged/gen
+echo secret > secret
+"$bin" token --secret-file secret --ns main --perm rw > token
+"$bin" serve --store store --listen 127.0.0.1:8177 --secret-file secret &
+server=$!
+for _ in $(seq 50); do "$bin" pull --url http://127.0.0.1:8177 --token-file token --root pulled --index index && break; sleep 0.1; done
+echo pushed > pulled/gen
+"$bin" push --url http://127.0.0.1:8177 --token-file token --root pulled --index index gen
+kill $server; wait $server || true
+"$bin" fork --store store --ns main net
+[ "$(cat net/merged/gen)" = pushed ]
+status=0
+"$bin" join --store store before || status=$?
+[ "$status" = 3 ] || { echo "a fork older than the push must conflict, got $status"; exit 1; }
+"$bin" drop --store store before net
 echo "swarm fork: ok"

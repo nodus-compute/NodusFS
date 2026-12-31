@@ -126,6 +126,11 @@ pub fn roots(root: &Path, keep_heads: usize) -> Result<BTreeSet<String>, FsError
             out.extend(ids.iter().rev().take(keep_heads).map(|s| (*s).to_owned()));
         }
     }
+    // The published head and the written-out tree of every swarm chain.
+    for e in read_dir(&root.join("chains"))? {
+        let chain: serde_json::Value = serde_json::from_slice(&std::fs::read(e.path())?).unwrap_or_default();
+        out.extend(["head", "base"].iter().filter_map(|k| chain[*k].as_str().map(str::to_owned)));
+    }
     // The base of every fork that still exists (`forks/` records layer and directory).
     for e in read_dir(&root.join("forks"))? {
         let record = std::fs::read_to_string(e.path())?;

@@ -17,6 +17,8 @@ jobs:
           # Network filesystems copy file by file over a protocol, so they run fewer agents, once.
           - { name: network, args: "--files 4000 --agents 1,16 --reps 1 --only 'NodusFS,overlayfs,overlayfs tuned,JuiceFS clone,NFS cp -a'" }
           - { name: large-tree, args: "--files 40000 --agents 1,16 --only 'NodusFS,overlayfs,overlayfs tuned,btrfs snapshot,zfs clone'" }
+          # Whether merge time grows with the tree.
+          - { name: huge-tree, args: "--files 200000 --agents 1,16 --reps 1 --only 'NodusFS,overlayfs tuned'" }
     runs-on: ubuntu-latest
     timeout-minutes: 150
     steps:
