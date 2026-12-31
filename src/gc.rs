@@ -62,6 +62,14 @@ pub fn lock_store(root: &Path) -> Result<File, FsError> {
     }
 }
 
+/// Take the store's exclusive lock, waiting for whoever holds it. For short commands many agents run at once.
+pub fn lock_store_wait(root: &Path) -> Result<File, FsError> {
+    std::fs::create_dir_all(root)?;
+    let f = std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(root.join("LOCK"))?;
+    f.lock()?;
+    Ok(f)
+}
+
 /// Keep `layer` (and every chunk it uses) through gc until it is unpinned. The layer must be in the store.
 pub fn pin(root: &Path, layer: &LayerId) -> Result<(), FsError> {
     if !valid_id(&layer.0) || !root.join("layers").join(format!("{}.json", layer.0)).exists() {
@@ -118,7 +126,29 @@ pub fn roots(root: &Path, keep_heads: usize) -> Result<BTreeSet<String>, FsError
             out.extend(ids.iter().rev().take(keep_heads).map(|s| (*s).to_owned()));
         }
     }
+    // The base of every fork that still exists (`forks/` records layer and directory).
+    for e in read_dir(&root.join("forks"))? {
+        let record = std::fs::read_to_string(e.path())?;
+        if let Some((layer, dir)) = record.trim_end().split_once('\n') {
+            if Path::new(dir).join("fork.json").exists() {
+                out.insert(layer.to_owned());
+            }
+        }
+    }
     Ok(out)
+}
+
+/// Delete written-out trees (a rebuildable cache) whose layer is not kept.
+fn prune_trees(root: &Path, keep: &BTreeSet<String>) -> Result<(), FsError> {
+    let Ok(trees) = std::fs::read_dir(root.join("trees")) else { return Ok(()) };
+    for e in trees {
+        let e = e?;
+        let name = e.file_name().to_string_lossy().into_owned();
+        if !keep.iter().any(|id| name.starts_with(id.as_str())) {
+            std::fs::remove_dir_all(e.path())?;
+        }
+    }
+    Ok(())
 }
 
 /// A segment to rewrite: its id and the live frames (address, offset, payload length) to copy.
@@ -151,6 +181,9 @@ pub fn gc(root: &Path, opts: &GcOptions) -> Result<GcReport, FsError> {
         }
     }
     report.live_chunks = live.len();
+    if !opts.dry_run {
+        prune_trees(root, &keep)?;
+    }
 
     // Plan the segments.
     let seg_dir = root.join("segments");

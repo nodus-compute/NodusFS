@@ -22,6 +22,11 @@ jobs:
       - name: Clippy with the FUSE mount
         if: runner.os == 'Linux'
         run: cargo clippy --all-targets --features mount -- -D warnings
+      - name: Fork and join over a real overlayfs
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --release --bin nodusfs
+          sudo tests/swarm_fork.sh target/release/nodusfs
 
   proofs-and-charts:
     runs-on: ubuntu-latest

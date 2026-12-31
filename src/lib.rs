@@ -13,6 +13,8 @@ pub use store::{NodusStore, open_session_on};
 pub use gc_floating::{GcCandidate, GcMarker, GcMode, GcReport};
 
 pub mod chunk;
+#[cfg(target_os = "linux")]
+pub mod fork;
 pub mod gc;
 pub mod gc_floating;
 pub mod journal;
@@ -49,6 +51,8 @@ pub enum FsError {
     Io(std::io::Error),
     Corrupt(String),
     BadLayer(String),
+    /// Paths another writer changed since the publisher's base.
+    Conflict(String),
 }
 
 impl fmt::Display for FsError {
@@ -58,6 +62,7 @@ impl fmt::Display for FsError {
             FsError::Io(e) => write!(f, "io: {e}"),
             FsError::Corrupt(m) => write!(f, "corrupt: {m}"),
             FsError::BadLayer(m) => write!(f, "bad layer: {m}"),
+            FsError::Conflict(m) => write!(f, "conflict: {m}"),
         }
     }
 }
