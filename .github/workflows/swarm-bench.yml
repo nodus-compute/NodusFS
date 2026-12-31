@@ -9,17 +9,23 @@ permissions:
 
 jobs:
   swarm:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: agents, args: "--files 4000 --agents 1,16,64" }
+          - { name: large-tree, args: "--files 40000 --agents 1,16 --only 'NodusFS,overlayfs,btrfs snapshot,zfs clone'" }
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq btrfs-progs xfsprogs zfsutils-linux
       - run: cargo build --release --bin nodusfs
-      - run: sudo python3 bench/swarm/bench.py --bin target/release/nodusfs --out swarm.json
+      - run: sudo python3 bench/swarm/bench.py --bin target/release/nodusfs --out swarm.json ${{ matrix.args }}
       - if: always()
         run: cat swarm.md >> "$GITHUB_STEP_SUMMARY" || true
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: swarm-bench
+          name: swarm-bench-${{ matrix.name }}
           path: swarm.*

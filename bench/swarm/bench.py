@@ -410,8 +410,14 @@ def main():
     ap.add_argument("--out", default="swarm.json")
     ap.add_argument("--agents", default="1,16,64")
     ap.add_argument("--reps", type=int, default=3)
+    ap.add_argument("--files", type=int, default=FILES)
+    ap.add_argument("--only", help="comma-separated backend names; default all")
     args = ap.parse_args()
     Nodus.binary = str(Path(args.bin).resolve())
+    global FILES, BACKENDS
+    FILES = args.files
+    if args.only:
+        BACKENDS = [b for b in BACKENDS if b.name in args.only.split(",")]
     agents = [int(x) for x in args.agents.split(",")]
     setup()
     src = ROOT / "ext4" / "src"

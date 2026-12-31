@@ -50,6 +50,13 @@ fn unmount(on: &Path) -> Result<(), FsError> {
     check(unsafe { libc::umount2(c.as_ptr(), 0) }, &format!("unmount {}", on.display()))
 }
 
+/// Flush everything written on the filesystem that holds `path`.
+fn sync_fs(path: &Path) -> Result<(), FsError> {
+    let f = std::fs::File::open(path)?;
+    // SAFETY: the descriptor is open for the duration of the call.
+    check(unsafe { libc::syncfs(std::os::fd::AsRawFd::as_raw_fd(&f)) }, "syncfs")
+}
+
 fn suffix(owner: Option<(u32, u32)>) -> String {
     owner.map_or_else(|| "-self".to_owned(), |(u, g)| format!("-{u}-{g}"))
 }
@@ -121,6 +128,8 @@ pub fn tree_for(
         }
     }
     std::fs::rename(&tmp, &dest)?;
+    // The list is what makes the tree visible, so the files must be on disk first.
+    sync_fs(&trees)?;
     let list: String = dirs.iter().map(|d| format!("{}\n", d.display())).collect();
     let tmp_list = trees.join(format!(".list-{}", std::process::id()));
     std::fs::write(&tmp_list, list)?;
@@ -276,7 +285,7 @@ pub fn mount_forks(
             upper.display(),
             work.display()
         );
-        let record = serde_json::json!({ "layer": layer.0, "ns": ns });
+        let record = serde_json::json!({ "layer": layer.0, "ns": ns, "owner": owner });
         std::fs::write(dir.join("fork.json"), record.to_string())?;
         // Keeps gc from removing the layer and its trees while the fork exists.
         std::fs::write(record_path(root, &dir), format!("{}\n{}\n", layer.0, dir.display()))?;
@@ -285,11 +294,16 @@ pub fn mount_forks(
     Ok(())
 }
 
-fn record(dir: &Path) -> Result<(LayerId, String), FsError> {
+type Record = (LayerId, String, Option<(u32, u32)>);
+
+fn record(dir: &Path) -> Result<Record, FsError> {
     let v: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("fork.json"))?)
         .map_err(|e| bad(format!("fork.json: {e}")))?;
     match (v["layer"].as_str(), v["ns"].as_str()) {
-        (Some(l), Some(ns)) => Ok((LayerId(l.to_owned()), ns.to_owned())),
+        (Some(l), Some(ns)) => {
+            let owner = v["owner"][0].as_u64().zip(v["owner"][1].as_u64()).map(|(u, g)| (u as u32, g as u32));
+            Ok((LayerId(l.to_owned()), ns.to_owned(), owner))
+        }
         _ => Err(bad(format!("{}: not a fork", dir.display()))),
     }
 }
@@ -417,6 +431,7 @@ struct Change {
     dir: PathBuf,
     ns: String,
     layer: LayerId,
+    owner: Option<(u32, u32)>,
     upserts: Vec<EntryManifest>,
     deletes: Vec<String>,
 }
@@ -425,10 +440,10 @@ struct Change {
 pub fn join(store: &NodusStore, root: &Path, dirs: &[PathBuf]) -> Result<Joined, FsError> {
     let jobs = crate::worker_count(dirs.len());
     let read = |dir: &PathBuf| -> Result<Change, FsError> {
-        let (layer, ns) = record(dir)?;
+        let (layer, ns, owner) = record(dir)?;
         let base = store.manifest_for(&layer)?;
         let (upserts, deletes) = changes(store, dir, &base)?;
-        Ok(Change { dir: dir.clone(), ns, layer, upserts, deletes })
+        Ok(Change { dir: dir.clone(), ns, layer, owner, upserts, deletes })
     };
     let read = &read;
     let mut all: Vec<(usize, Change)> = std::thread::scope(|s| {
@@ -457,6 +472,8 @@ pub fn join(store: &NodusStore, root: &Path, dirs: &[PathBuf]) -> Result<Joined,
         }
     }
     let mut out = Joined::default();
+    // The namespaces whose head moved, and who their trees belong to.
+    let mut moved: Vec<(String, Option<(u32, u32)>)> = Vec::new();
     for ((ns, layer), group) in groups {
         let base = store.manifest_for(&LayerId(layer))?;
         // Forks that agree with each other go out together.
@@ -477,6 +494,10 @@ pub fn join(store: &NodusStore, root: &Path, dirs: &[PathBuf]) -> Result<Joined,
             } else {
                 out.conflicts.push((c.dir, clash.join(", ")));
             }
+        }
+        let owner = batch.first().and_then(|c| c.owner);
+        if !taken.is_empty() {
+            moved.push((ns.clone(), owner));
         }
         let upserts: Vec<EntryManifest> = taken
             .iter()
@@ -508,6 +529,16 @@ pub fn join(store: &NodusStore, root: &Path, dirs: &[PathBuf]) -> Result<Joined,
             out.changes += n;
             out.joined.push(c.dir);
         }
+    }
+    // Write the next generation's tree now, while the store is open, so that the next fork only mounts.
+    for (ns, owner) in moved {
+        if let Some(head) = store.swarm_head(&ns)? {
+            tree_for(store, root, &head, owner)?;
+        }
+    }
+    // Nothing is discarded until the publish is on disk.
+    if !out.joined.is_empty() {
+        sync_fs(root)?;
     }
     discard(root, &out.joined)?;
     Ok(out)
