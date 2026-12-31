@@ -109,7 +109,9 @@ pub fn tree_for(
         Some((store.manifest_for(id).ok()?, dirs))
     });
 
-    let opts = MaterializeOptions { owner, skip_existing: true, ..MaterializeOptions::default() };
+    // One writer: the tree is written once and read by every agent, and parallel writers interleave its files on
+    // disk, which slows every cold read after.
+    let opts = MaterializeOptions { owner, skip_existing: true, jobs: 1, ..MaterializeOptions::default() };
     let mut dirs = vec![dest.clone()];
     match stack {
         Some((prev, below)) => {
