@@ -119,7 +119,9 @@ Where it does not win:
 - **A single agent** reads cold files 20-30% slower than on bare overlayfs.
 - **`fork` costs a millisecond or two more** than a bare mount call: starting a process.
 - **The overlayfs margin is 11-16% on the small tree** and 29% on the large one.
-  It comes from `join`, which costs what changed.
+  It all comes from `join`, measured against the merge script in
+  [bench.py](bench/swarm/bench.py): it hard-links the whole tree, then copies the
+  changes in one thread. A better script would narrow the gap.
 
 Not measured: cluster filesystems (Ceph, Lustre, BeeGFS), cloud filesystems, and
 any of this across real machines. Run it yourself with the
