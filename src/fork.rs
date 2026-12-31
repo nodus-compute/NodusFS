@@ -787,26 +787,34 @@ impl Chain {
         self.delta(root, self.squashed).with_extension("squash")
     }
 
-    /// Everything since `base` as one layer at `to`.
-    fn compose(&self, root: &Path, to: &Path, owner: Option<(u32, u32)>) -> Result<(), FsError> {
+    /// Lay generations `from..count`, over `squash` if given, as one layer at `to`.
+    fn compose(
+        &self,
+        root: &Path,
+        to: &Path,
+        owner: Option<(u32, u32)>,
+        squash: Option<PathBuf>,
+        from: u64,
+    ) -> Result<(), FsError> {
         self.blank(root, to, owner)?;
-        let squash = (self.squashed > 0).then(|| self.squash(root));
-        for dir in squash.into_iter().chain((self.squashed..self.count).map(|n| self.delta(root, n))) {
+        for dir in squash.into_iter().chain((from..self.count).map(|n| self.delta(root, n))) {
             apply(&scan(&dir, &[])?, to, owner, true)?;
         }
         Ok(())
     }
+}
 
-    /// An empty directory for a layer to be written into.
-    fn blank(&self, root: &Path, path: &Path, owner: Option<(u32, u32)>) -> Result<(), FsError> {
-        let all = root.join("deltas");
-        std::fs::create_dir_all(all.join(key(&self.ns)))?;
-        // Only root (the mounter) reaches the shared files directly.
-        std::fs::set_permissions(&all, std::fs::Permissions::from_mode(0o700))?;
-        remove_any(path)?;
-        std::fs::create_dir(path)?;
-        set_owner(path, owner)
+/// Remove the whiteouts in `layer` that hide nothing in `lower`. Overlayfs only filters whiteouts in directories
+/// that more than one layer contributes to, so a needless one would show up as a file.
+fn drop_needless_whiteouts(layer: &Path, lower: &[PathBuf]) -> Result<(), FsError> {
+    let set = scan(layer, &[])?;
+    for (p, _) in set.ops.iter().filter(|(_, &op)| op == Op::Removed) {
+        let cut_off = p.match_indices('/').any(|(i, _)| is_opaque(&layer.join(&p[..i])));
+        if cut_off || below(lower, p).is_none() {
+            std::fs::remove_file(layer.join(p))?;
+        }
     }
+    Ok(())
 }
 
 fn head_on_disk(root: &Path, ns: &str) -> Option<LayerId> {
@@ -981,9 +989,8 @@ fn publish(chain: &mut Chain, root: &Path, store: &NodusStore) -> Result<(), FsE
     if chain.published == chain.count {
         return Ok(());
     }
-    // All changes since `base`, so also some the head already has: `changes` drops those.
     let composed = chain.delta(root, chain.count).with_extension("publish");
-    chain.compose(root, &composed, None)?;
+    chain.compose(root, &composed, None, None, chain.published)?;
     let head = store.manifest_for(&chain.head)?;
     let (upserts, deletes) = changes(store, &composed, &head)?;
     if !upserts.is_empty() || !deletes.is_empty() {
@@ -1014,13 +1021,17 @@ pub fn publish_pending(root: &Path, store: &NodusStore) -> Result<Vec<(String, L
 /// Stand one linked squash in for the stacked deltas, and drop the layers no fork needs any more.
 fn compact(chain: &mut Chain, root: &Path, owner: Option<(u32, u32)>) -> Result<(), FsError> {
     let next = chain.delta(root, chain.count).with_extension("squash");
-    chain.compose(root, &next, owner)?;
+    let previous = (chain.squashed > 0).then(|| chain.squash(root));
+    chain.compose(root, &next, owner, previous, chain.squashed)?;
+    let trees = lowers(root, &chain.base, owner).ok_or_else(|| bad(format!("tree of {} is missing", chain.base)))?;
+    drop_needless_whiteouts(&next, &trees)?;
     sync_fs(&next)?;
     chain.squashed = chain.count;
     chain.save(root)?;
-    // A live fork keeps what it mounts, and the deltas from its generation on, which `join` checks it against.
+    // Kept: deltas still to be published, what a live fork mounts, and the deltas from its generation on, which `join`
+    // checks it against.
     let mut mounted: HashSet<PathBuf> = HashSet::new();
-    let mut oldest = chain.squashed;
+    let mut oldest = chain.squashed.min(chain.published);
     for entry in std::fs::read_dir(root.join("forks"))? {
         let text = std::fs::read_to_string(entry?.path())?;
         let Some(record) = text.lines().nth(2).and_then(|l| serde_json::from_str::<Record>(l).ok()) else { continue };
