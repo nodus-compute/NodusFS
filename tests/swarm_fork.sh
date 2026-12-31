@@ -112,6 +112,21 @@ status=0
 "$bin" materialize store "$(cat store/swarms/main/head)" out
 diff -r --no-dereference out last2/merged
 "$bin" drop --store store last2
+# Publishing again after more squashes, with removals of files an earlier publish already holds.
+for i in $(seq 21 50); do
+    "$bin" fork --store store --ns main g
+    echo "$i" > g/merged/gen
+    echo "$i" > "g/merged/redo/$i"
+    rm "g/merged/redo/$((i - 1))"
+    "$bin" join --store store g
+done
+"$bin" publish --store store
+"$bin" fork --store store --ns main last3
+rm -rf out && "$bin" materialize store "$(cat store/swarms/main/head)" out
+diff -r --no-dereference out last3/merged
+[ "$(cat out/gen)" = 50 ] && [ ! -e out/redo/20 ] && [ -e out/redo/50 ]
+"$bin" drop --store store last3
+for i in 1 2; do "$bin" fork --store store --ns main g; echo 20 > g/merged/gen; "$bin" join --store store g; done
 "$bin" gc --store store --keep-heads 1
 "$bin" fork --store store --ns main after-gc
 [ "$(cat after-gc/merged/gen)" = 20 ]

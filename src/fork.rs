@@ -9,8 +9,8 @@
 //! changes as one more overlay layer (a delta) that the next `fork` stacks on top. The content-addressed layer is
 //! built later, by `publish_pending`, when something needs it. Mounting needs root.
 //!
-//! State per namespace (`<store>/chains/`): the published head, the written-out tree forks stack on, and the deltas
-//! numbered by generation. Every caller holds the store's lock.
+//! State per namespace (`<store>/chains/`): the published head, the written-out tree forks stack on, the deltas
+//! numbered by generation, and the squash that stands in for the older ones. Every caller holds the store's lock.
 
 use crate::layer::{EntryManifest, LayerManifest};
 use crate::posix::{self, MaterializeOptions};
@@ -25,8 +25,8 @@ use std::ffi::CString;
 /// Overlay layers stacked before a full tree is written again (overlayfs has its own, much higher, limit).
 const MAX_STACK: usize = 16;
 
-/// Deltas stacked before `join` publishes them and writes them into the tree. That one join costs the whole tree.
-/// Bounded by the length of the mount options, which must fit in a page.
+/// Deltas stacked before `join` merges them into one, by hard link. Bounded by the length of the mount options,
+/// which must fit in a page.
 const MAX_DELTAS: u64 = 14;
 
 fn bad(msg: impl Into<String>) -> FsError {
@@ -671,7 +671,8 @@ fn set_opaque(path: &Path) -> Result<(), FsError> {
 
 /// Lay `set` over the overlay layer at `to`, which only root has written. `newer` says `set` came after what is there
 /// (composing generations), not beside it (forks of one batch). Files are copied, never moved or linked, so nothing an
-/// agent still holds open reaches the shared layer.
+/// agent still holds open reaches the shared layer; only our own layers (`newer`), never written again, are hard
+/// linked instead.
 fn apply(set: &Set, to: &Path, owner: Option<(u32, u32)>, newer: bool) -> Result<(), FsError> {
     let own = |path: &Path| -> Result<(), FsError> {
         if let Some((u, g)) = owner {
@@ -723,6 +724,10 @@ fn apply(set: &Set, to: &Path, owner: Option<(u32, u32)>, newer: bool) -> Result
                 std::os::unix::fs::symlink(target, &dest)?;
                 own(&dest)?;
             }
+            Op::File { .. } if newer => {
+                remove_any(&dest)?;
+                std::fs::hard_link(set.root.join(p), &dest)?;
+            }
             Op::File { exec } => {
                 let data = contents(&set.root, p, op)?;
                 remove_any(&dest)?;
@@ -743,9 +748,9 @@ struct Chain {
     published: u64,
     /// Generations so far; delta `n` leads from generation `n` to `n + 1`.
     count: u64,
-    /// New forks mount the tree of `base` (generation `cut`) under deltas `cut..count`.
+    /// New forks mount the tree of `base`, then the squash of generations `..squashed`, then the later deltas.
     base: LayerId,
-    cut: u64,
+    squashed: u64,
 }
 
 fn key(ns: &str) -> String {
@@ -776,6 +781,20 @@ impl Chain {
 
     fn delta(&self, root: &Path, n: u64) -> PathBuf {
         root.join("deltas").join(key(&self.ns)).join(n.to_string())
+    }
+
+    fn squash(&self, root: &Path) -> PathBuf {
+        self.delta(root, self.squashed).with_extension("squash")
+    }
+
+    /// Everything since `base` as one layer at `to`.
+    fn compose(&self, root: &Path, to: &Path, owner: Option<(u32, u32)>) -> Result<(), FsError> {
+        self.blank(root, to, owner)?;
+        let squash = (self.squashed > 0).then(|| self.squash(root));
+        for dir in squash.into_iter().chain((self.squashed..self.count).map(|n| self.delta(root, n))) {
+            apply(&scan(&dir, &[])?, to, owner, true)?;
+        }
+        Ok(())
     }
 
     /// An empty directory for a layer to be written into.
@@ -841,7 +860,7 @@ pub fn fork(
     };
     let mut chain = match Chain::load(root, ns)? {
         Some(chain) => chain,
-        None => Chain { ns: ns.to_owned(), head: head.clone(), published: 0, count: 0, base: head.clone(), cut: 0 },
+        None => Chain { ns: ns.to_owned(), head: head.clone(), published: 0, count: 0, base: head.clone(), squashed: 0 },
     };
     if layer.is_some_and(|l| l != head && l != chain.base) {
         return Err(bad(format!("namespace {ns} already has a head: --layer only seeds an empty one")));
@@ -852,7 +871,10 @@ pub fn fork(
         Some(trees) => trees,
         None => tree_for(&*open()?, root, &chain.base, owner)?,
     };
-    let mut lower: Vec<PathBuf> = (chain.cut..chain.count).rev().map(|n| chain.delta(root, n)).collect();
+    let mut lower: Vec<PathBuf> = (chain.squashed..chain.count).rev().map(|n| chain.delta(root, n)).collect();
+    if chain.squashed > 0 {
+        lower.push(chain.squash(root));
+    }
     lower.extend(trees);
     mount_forks(root, &chain.base, ns, chain.count, &lower, dirs, owner)
 }
@@ -868,7 +890,8 @@ pub struct Joined {
 }
 
 /// Merge the changes of many forks into one new generation per namespace, then discard what was merged. Costs what
-/// the forks and the generations since them changed, except once every `MAX_DELTAS` generations.
+/// the forks and the generations since them changed; every `MAX_DELTAS` generations it also links the accumulated
+/// changes into one layer.
 pub fn join(root: &Path, open: Open, dirs: &[PathBuf]) -> Result<Joined, FsError> {
     let root = &root.canonicalize()?;
     let jobs = crate::worker_count(dirs.len());
@@ -946,8 +969,8 @@ pub fn join(root: &Path, open: Open, dirs: &[PathBuf]) -> Result<Joined, FsError
     }
     discard(root, &out.joined)?;
     for (mut chain, owner) in grown {
-        if chain.count - chain.cut >= MAX_DELTAS {
-            compact(&mut chain, root, open, owner)?;
+        if chain.count - chain.squashed >= MAX_DELTAS {
+            compact(&mut chain, root, owner)?;
         }
     }
     Ok(out)
@@ -958,15 +981,13 @@ fn publish(chain: &mut Chain, root: &Path, store: &NodusStore) -> Result<(), FsE
     if chain.published == chain.count {
         return Ok(());
     }
+    // All changes since `base`, so also some the head already has: `changes` drops those.
     let composed = chain.delta(root, chain.count).with_extension("publish");
-    chain.blank(root, &composed, None)?;
-    for n in chain.published..chain.count {
-        apply(&scan(&chain.delta(root, n), &[])?, &composed, None, true)?;
-    }
-    let base = store.manifest_for(&chain.head)?;
-    let (upserts, deletes) = changes(store, &composed, &base)?;
+    chain.compose(root, &composed, None)?;
+    let head = store.manifest_for(&chain.head)?;
+    let (upserts, deletes) = changes(store, &composed, &head)?;
     if !upserts.is_empty() || !deletes.is_empty() {
-        chain.head = store.publish_tree_from(&chain.ns, Some(&base), upserts, &deletes, u64::MAX)?;
+        chain.head = store.publish_tree_from(&chain.ns, Some(&head), upserts, &deletes, u64::MAX)?;
     }
     remove_any(&composed)?;
     chain.published = chain.count;
@@ -990,27 +1011,34 @@ pub fn publish_pending(root: &Path, store: &NodusStore) -> Result<Vec<(String, L
     Ok(out)
 }
 
-/// Fold the stacked deltas into the written-out tree, and drop the deltas no fork needs any more.
-fn compact(chain: &mut Chain, root: &Path, open: Open, owner: Option<(u32, u32)>) -> Result<(), FsError> {
-    let store = open()?;
-    publish(chain, root, &store)?;
-    tree_for(&store, root, &chain.head, owner)?;
-    chain.base = chain.head.clone();
-    chain.cut = chain.count;
+/// Stand one linked squash in for the stacked deltas, and drop the layers no fork needs any more.
+fn compact(chain: &mut Chain, root: &Path, owner: Option<(u32, u32)>) -> Result<(), FsError> {
+    let next = chain.delta(root, chain.count).with_extension("squash");
+    chain.compose(root, &next, owner)?;
+    sync_fs(&next)?;
+    chain.squashed = chain.count;
     chain.save(root)?;
-    // A live fork still mounts, and is checked against, the deltas below its generation and after it.
-    let mut needed = chain.cut;
+    // A live fork keeps what it mounts, and the deltas from its generation on, which `join` checks it against.
+    let mut mounted: HashSet<PathBuf> = HashSet::new();
+    let mut oldest = chain.squashed;
     for entry in std::fs::read_dir(root.join("forks"))? {
         let text = std::fs::read_to_string(entry?.path())?;
         let Some(record) = text.lines().nth(2).and_then(|l| serde_json::from_str::<Record>(l).ok()) else { continue };
         if key(&record.ns) == key(&chain.ns) {
-            let mounted = record.lower.iter().filter(|p| p.starts_with(root.join("deltas")));
-            let lowest = mounted.filter_map(|p| p.file_name()?.to_str()?.parse::<u64>().ok()).min();
-            needed = needed.min(lowest.unwrap_or(record.gen)).min(record.gen);
+            oldest = oldest.min(record.gen);
+            mounted.extend(record.lower);
         }
     }
-    for n in 0..needed {
-        remove_any(&chain.delta(root, n))?;
+    for entry in std::fs::read_dir(root.join("deltas").join(key(&chain.ns)))? {
+        let path = entry?.path();
+        let number = path.file_stem().and_then(|n| n.to_str()).and_then(|n| n.parse::<u64>().ok());
+        let stale = match path.extension() {
+            None => number.is_some_and(|n| n < oldest),
+            Some(_) => number.is_some_and(|n| n < chain.squashed),
+        };
+        if stale && !mounted.contains(&path) {
+            remove_any(&path)?;
+        }
     }
     Ok(())
 }
