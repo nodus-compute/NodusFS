@@ -20,6 +20,31 @@ def run(*cmd, cwd=None, data=None, ok=(0,)):
     return r
 
 
+def read(path):
+    return os.readlink(path).encode() if path.is_symlink() else path.read_bytes() if path.is_file() else None
+
+
+def expect(work, tree, views, tasks):
+    """What git makes of the same edits: each agent's version of a file merged in turn with `git merge-file`."""
+    result = {}
+    for view, (_, files) in zip(views, tasks):
+        for name in files:
+            rel = os.fsdecode(name)
+            base, mine = read(tree / rel), read(view / rel)
+            ours = result.get(rel, base)
+            if ours == base or ours == mine:
+                result[rel] = mine
+                continue
+            if mine == base:
+                continue
+            parts = [work / n for n in ("ours", "base", "mine")]
+            for part, data in zip(parts, (ours, base, mine)):
+                part.write_bytes(data or b"")
+            merged = run("git", "merge-file", "-p", *parts, ok=range(256))
+            result[rel] = merged.stdout if merged.returncode == 0 else None
+    return result
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", required=True)
@@ -27,6 +52,7 @@ def main():
     ap.add_argument("repos", nargs="+")
     args = ap.parse_args()
     nodus = Path(args.bin).resolve()
+    wrong = []
     out = [f"# Real commits replayed as {AGENTS} parallel agents", "",
            "| repository | agents | share a file with an earlier agent | conflicts left by line merge | files line-merged |",
            "|---|---|---|---|---|"]
@@ -60,6 +86,7 @@ def main():
             run(nodus, "fork", "--store", work / "store", "--ns", "main", "--layer", layer, *dirs)
             for d, (diff, _) in zip(dirs, tasks):
                 run("git", "apply", cwd=d / "merged", data=diff)
+            wanted = expect(work, work / "tree", [d / "merged" for d in dirs], tasks)
             report = run(nodus, "join", "--store", work / "store", *dirs, ok=(0, 3)).stderr.decode()
             seen = set()
             for _, files in tasks:
@@ -71,12 +98,21 @@ def main():
             left = [d for d in dirs if d.exists()]
             if left:
                 run(nodus, "drop", "--store", work / "store", *left)
+            if "nodusfs: conflict" not in report:
+                run(nodus, "fork", "--store", work / "store", "--ns", "main", work / "after")
+                wrong += [f"{repo.name} {base[:8]} {rel}" for rel, data in wanted.items()
+                          if read(work / "after" / "merged" / rel) != data]
+                run(nodus, "drop", "--store", work / "store", work / "after")
             shutil.rmtree(work)
         percent = lambda n: f"{n} ({100 * n / max(total, 1):.0f}%)"
         out.append(f"| {repo.name} | {total} in {windows} windows | {percent(overlapping)} | {percent(conflicts)} "
                    f"| {merged} |")
         print(out[-1], flush=True)
+    out += ["", f"Merged files that differ from git's result: {len(wrong)}"] + [f"- {w}" for w in wrong]
     Path(args.out).write_text("\n".join(out) + "\n")
+    print(out[-1 - len(wrong):])
+    if wrong:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
