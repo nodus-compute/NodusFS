@@ -378,8 +378,6 @@ impl SegmentStore {
         Ok(())
     }
 
-    /// Chunk count (tests + the bench's store accounting).
-
     /// Every known address with its stored (compressed) payload length (the
     /// gc mark pass enumerates the store).
     pub fn addrs_with_lens(&self) -> Vec<(Addr, u64)> {

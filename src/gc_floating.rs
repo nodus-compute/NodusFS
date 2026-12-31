@@ -582,9 +582,3 @@ fn legacy_objects(root: &Path) -> Vec<(Addr, u64)> {
     }
     out
 }
-
-// ============================================================================
-// gc eval battery: the dedicated eval section nodusfs-eval gates on
-// (`cargo test gc_eval`, or `make gc-eval`). Every safety property the
-// design states is tested here, not assumed.
-// ============================================================================
