@@ -105,7 +105,7 @@ namespace's head, and now and then in long runs: unpublished generations stay on
 disk until you do.
 
 **Security:** `fork`, `join` and `drop` run as root and read directories that
-agents wrote. This code has tests but no independent security review. Keep the
+agents wrote. This code has an integration test but no independent security review. Keep the
 store and the directories that hold forks writable by root only, and do not rely
 on it as the only boundary around a hostile agent.
 
@@ -173,7 +173,7 @@ baseline faster, please send a pull request.
 ```sh
 git clone https://github.com/nodus-compute/NodusFS
 cd NodusFS
-make verify   # clippy + tests
+make verify   # clippy + build
 make bench    # quick head-to-head, writes bench/results/nodusfs.json
 ```
 

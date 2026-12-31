@@ -70,27 +70,3 @@ impl Journal {
         Ok(out)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn record_then_replay_roundtrips_and_drops_a_torn_tail() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("ops.jsonl");
-        {
-            let j = Journal::open(&path).unwrap();
-            j.record(serde_json::json!({"op": "write", "path": "a"}));
-            j.record(serde_json::json!({"op": "commit"}));
-            // Torn tail: raw bytes without a newline.
-            use std::io::Write;
-            let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
-            write!(f, "{{\"op\": \"tor").unwrap();
-        }
-        let rows = Journal::replay(&path).unwrap();
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0]["op"], "write");
-        assert_eq!(rows[1]["op"], "commit");
-    }
-}

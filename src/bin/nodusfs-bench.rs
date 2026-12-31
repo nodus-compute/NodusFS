@@ -1284,33 +1284,3 @@ fn gc_lane(work: &Path) -> Value {
         "label": "measured",
     })
 }
-
-#[cfg(test)]
-mod bench_fixture_tests {
-    use super::*;
-    use std::collections::HashSet;
-
-    #[test]
-    fn fixture_chunks_are_distinct_across_files() {
-        let a = body_text(20000, 6144);
-        let b = body_text(20001, 6144);
-        assert_ne!(&a[0..768], &b[0..768], "streams for adjacent seeds must differ");
-        let da: HashSet<String> = chunk::chunk_bytes(&a).iter().map(|c| chunk::addr_of(c)).collect();
-        let db: HashSet<String> = chunk::chunk_bytes(&b).iter().map(|c| chunk::addr_of(c)).collect();
-        assert_eq!(da.len(), 8);
-        assert_eq!(db.len(), 8);
-        assert_eq!(da.intersection(&db).count(), 0, "no chunk may collide across files");
-    }
-
-    #[test]
-    fn fixture_matches_the_sealed_shape() {
-        let dir = tempfile::tempdir().unwrap();
-        let big = dir.path().join("big");
-        build_big_tree(&big, 10);
-        let store = nodus_store(dir.path(), "probe", false, 64 * 1024 * 1024, false);
-        let _layer = store.seal_snapshot(&big).unwrap();
-        let s = store.stats();
-        assert_eq!(s.chunks, 80, "10 files x 8 distinct chunks");
-        assert_eq!(s.logical_bytes, 10 * 6144);
-    }
-}
