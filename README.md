@@ -86,27 +86,53 @@ each other. Two agents can edit different lines of the same file.
 
 ### Run agents
 
-No root needed (Linux 5.11+). Start one `run` per agent, as many at once as you like:
+Run each agent through `nodusfs run`, from inside your repository:
 
 ```sh
-cargo build --release
-nodusfs run --store ~/.nodusfs/app --from ./app -- my-agent "fix the login bug" &
-nodusfs run --store ~/.nodusfs/app --from ./app -- my-agent "add rate limiting" &
+cargo install --git https://github.com/nodus-compute/NodusFS --bin nodusfs
+
+cd ~/code/app
+nodusfs run -- claude -p "fix the login bug" &
+nodusfs run -- claude -p "add rate limiting" &
 wait
-nodusfs export --store ~/.nodusfs/app ./app-merged && git -C app-merged diff
+git diff
 ```
 
-Each command starts in its own view of the tree. When it succeeds, what it
-changed is merged; when it fails or conflicts, nothing is merged and the message
-says where its changes are. `--from` seeds the store the first time.
+Any command works in place of `claude`. Each one gets its own copy-on-write view
+of the repository. When it succeeds, what it changed arrives in your working
+tree, uncommitted:
 
-- Changes under `.git` are never merged. Review the exported tree with git and
-  commit there.
-- The store must be outside `--from`, on a local filesystem, and used either by
-  root or by one ordinary user, not both.
-- On Ubuntu 23.10 and later, allow user namespaces first:
-  `sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0`. That loosens a
-  system-wide security default.
+- **Nothing is overwritten.** Each file is merged three ways: what the agent
+  started from, what it wrote, and what your repository holds now. Edits you or
+  another agent made meanwhile are kept. Changes to different lines of one file
+  merge, as in git.
+- **All or nothing.** If one file conflicts, or the command fails, none of that
+  run is merged. Its files are saved and the message says where.
+- **Commits survive.** If an agent commits, you get a `nodusfs/<id>` branch.
+- **Ignored files stay behind.** Build outputs and installed packages that git
+  ignores are visible to the agent but not copied back.
+
+| | Linux (5.11+) | macOS |
+|---|---|---|
+| Root | not needed | not needed |
+| The view | overlayfs, at your repository's own path | APFS clone, in a separate directory |
+| Agent writes to the repository by absolute path | stays in the view | **reaches your real repository** |
+
+This is not a sandbox: the agent runs as you and can touch anything you can.
+
+On Ubuntu 23.10 and later, allow NodusFS to create user namespaces, once:
+
+```sh
+sudo install -m755 ~/.cargo/bin/nodusfs /usr/local/bin/nodusfs
+sudo install -m644 packaging/apparmor.d/nodusfs /etc/apparmor.d/nodusfs
+sudo apparmor_parser -r /etc/apparmor.d/nodusfs
+```
+
+Working state lives under `~/.local/state/nodusfs` (`--store` moves it), and can
+be deleted whenever no run is active. On Linux each run first hashes the whole
+repository, ignored files included, so a very large build directory slows the
+start. In a linked git worktree, the agent's git commands act on the real
+repository.
 
 ### The steps on their own
 

@@ -229,9 +229,11 @@ impl View {
 
     fn command(&self, cmd: &[String], repo: &Path, inside: &Path) -> Result<std::process::ExitStatus, FsError> {
         let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_encoded_bytes()).map_err(|_| bad("NUL in a path"));
-        let (from, to, cwd) = (c(&self.merged)?, c(repo)?, c(&repo.join(inside))?);
+        // Collected again so that an empty `inside` leaves no trailing slash in `PWD`.
+        let here: PathBuf = repo.join(inside).components().collect();
+        let (from, to, cwd) = (c(&self.merged)?, c(repo)?, c(&here)?);
         let mut command = Command::new(&cmd[0]);
-        command.args(&cmd[1..]).env("PWD", repo.join(inside));
+        command.args(&cmd[1..]).env("PWD", &here);
         let bind = move || {
             let none = std::ptr::null();
             // SAFETY: every pointer is null or a NUL-terminated string owned by this closure. The calls are safe
@@ -346,7 +348,7 @@ impl View {
     }
 
     fn command(&self, cmd: &[String], _repo: &Path, inside: &Path) -> Result<std::process::ExitStatus, FsError> {
-        let cwd = self.merged.join(inside);
+        let cwd: PathBuf = self.merged.join(inside).components().collect();
         let mut command = Command::new(&cmd[0]);
         command.args(&cmd[1..]).current_dir(&cwd).env("PWD", &cwd);
         wait(command, &cmd[0])
