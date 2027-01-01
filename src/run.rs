@@ -397,7 +397,7 @@ fn keep_commits(repo: &Path, view: &Path, prefix: &str) -> Result<(), FsError> {
     // `HEAD` last: it is named only if no branch holds its commit.
     for (sha, name) in refs {
         let known = git(repo, &["cat-file", "-e", &sha]).stderr(Stdio::null()).status()?.success();
-        if known || !kept.insert(sha) {
+        if known || !kept.insert(sha.clone()) {
             continue;
         }
         let short = name.strip_prefix("refs/heads/").or_else(|| name.strip_prefix("refs/")).unwrap_or("detached");
