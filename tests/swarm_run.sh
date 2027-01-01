@@ -1,0 +1,167 @@
+#!/usr/bin/env bash
+# `nodusfs run`: agents in their own views of one repository, merged back. Linux (as root or not) and macOS.
+set -euo pipefail
+bin=$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")
+t=$(cd "$(mktemp -d)" && pwd -P)
+trap 'rm -rf "$t" 2>/dev/null || { chmod -R u+rwx "$t"; rm -rf "$t" || true; }' EXIT
+export XDG_STATE_HOME="$t/state"
+fail() { echo "FAIL: $*"; exit 1; }
+g() { git -c user.name=t -c user.email=t@example.invalid "$@"; }
+
+mkdir -p "$t/repo/src" "$t/repo/old" "$t/repo/swap"
+cd "$t/repo"
+seq 1 20 > src/lines
+echo x > old/f
+echo y > swap/inner
+echo '#!/bin/sh' > tool
+printf 'build/\n*.log\n' > .gitignore
+git init -q
+git add -A
+g commit -qm base
+run() { "$bin" run -- "$@"; }
+edit() { perl -pi -e "$1" "$2"; }
+export -f g edit
+
+# The same user, git works, and a run from a subdirectory starts in it.
+[ "$(run id -u)" = "$(id -u)" ] || fail "uid"
+run git status --porcelain
+(cd src && run bash -c '[ -f lines ]') || fail "subdirectory"
+
+# Two agents at once, on different lines of one file; one also reshapes directories, a mode and a link.
+run bash -c 'sleep 2; edit "s/^2$/two/" src/lines' &
+first=$!
+run bash -c '
+    edit "s/^18$/eighteen/" src/lines
+    rm -rf old && mkdir old && echo z > old/g
+    rm -rf swap && echo now-a-file > swap
+    chmod +x tool && ln -s src/lines link && mkdir empty
+    mkdir build && echo junk > build/out && echo noise > run.log
+    sleep 4'
+wait $first
+seq 1 20 | sed 's/^2$/two/; s/^18$/eighteen/' | diff - src/lines || fail "line merge"
+[ "$(cat old/g)" = z ] && [ ! -e old/f ] || fail "replaced directory"
+[ "$(cat swap)" = now-a-file ] || fail "directory to file"
+[ -x tool ] && [ "$(readlink link)" = src/lines ] && [ -d empty ] || fail "mode, link, empty directory"
+[ ! -e build ] && [ ! -e run.log ] || fail "ignored files came back"
+git add -A && g commit -qm two-agents
+
+# The same line: the later agent is told, and its work is saved.
+run bash -c 'sleep 2; edit "s/^5$/five/" src/lines' &
+first=$!
+status=0
+run bash -c 'sleep 1; edit "s/^5$/FIVE/" src/lines; echo n > extra; rm link; sleep 3' 2>"$t/log" || status=$?
+wait $first || status=$?
+[ "$status" = 3 ] || { cat "$t/log"; fail "expected a conflict, got $status"; }
+saved=$(sed -n 's/^nodusfs: this agent.s changes are in //p' "$t/log")
+grep -qx -e five -e FIVE "$saved/files/src/lines" || fail "saved work"
+git checkout -q .
+# The same work as a branch: applied with git, it brings the edit, the new file and the removal, and only those.
+branch=$(sed -n 's/^nodusfs: to merge them yourself: git cherry-pick --no-commit //p' "$t/log")
+git cherry-pick --no-commit "$branch" || fail "cherry-pick of saved work"
+[ "$(git diff --cached --name-status | tr '\t\n' '  ')" = "A extra D link M src/lines " ] || fail "saved branch contents"
+git reset -q --hard
+
+# The user edits while an agent works: other lines merge, the same line is the user's.
+repo=$(pwd)
+run bash -c 'sleep 3; edit "s/^7$/seven/" src/lines' &
+first=$!
+sleep 1.5
+edit 's/^12$/twelve/' "$repo/src/lines"
+wait $first || fail "user edit elsewhere"
+grep -qx seven src/lines && grep -qx twelve src/lines || fail "merge with user edit"
+run bash -c 'sleep 3; edit "s/^9$/nine/" src/lines' &
+first=$!
+sleep 1.5
+edit 's/^9$/NINE/' "$repo/src/lines"
+status=0
+wait $first || status=$?
+[ "$status" = 3 ] && grep -qx NINE src/lines || fail "user edit must win"
+git checkout -q .
+
+# A directory moved aside and replaced by a link to it: the files under the old name are gone, not "unchanged".
+mkdir moved && echo m > moved/f && git add -A && g commit -qm moved
+run bash -c 'mv moved elsewhere && ln -s elsewhere moved'
+[ -L moved ] && [ "$(cat elsewhere/f)" = m ] || fail "directory moved behind a link"
+git add -A && g commit -qm linked
+
+# A failing command merges nothing and passes its status on.
+status=0
+run bash -c 'echo bad > src/lines; exit 7' || status=$?
+[ "$status" = 7 ] && git diff --quiet || fail "failed command"
+
+# A rename that changes only case arrives.
+echo r > Name && git add -A && g commit -qm name
+run mv Name name
+[ "$(ls | grep -ix name)" = name ] && [ "$(cat name)" = r ] || fail "case-only rename"
+git add -A && { git diff --cached --quiet || g commit -qm renamed; }
+
+# A FIFO is not copied back, and does not stop the rest.
+run bash -c 'mkfifo pipe && echo a > beside'
+[ ! -e pipe ] && [ "$(cat beside)" = a ] || fail "fifo"
+
+# A tracked file in an ignored directory: replacing the directory keeps neither half of the change.
+mkdir build && echo k > build/keep && git add -f build/keep && g commit -qm keep
+run bash -c 'rm -rf build && echo x > build'
+[ -f build ] && [ "$(cat build)" = x ] || fail "ignored directory with a tracked file"
+git add -A && g commit -qm replaced
+
+# A read-only directory is respected.
+mkdir locked && echo l > locked/f && git add -A && g commit -qm locked
+status=0
+run bash -c 'echo beside-locked > committed-first && chmod u+w locked && echo changed > locked/f && sleep 1' &
+first=$!
+sleep 0.5
+chmod 555 locked
+wait $first || status=$?
+[ "$status" = 3 ] && [ ! -e committed-first ] && [ "$(cat locked/f)" = l ] || fail "read-only directory"
+chmod 755 locked
+
+# A write that fails partway leaves the repository as it was, and the agent's work in place. A directory sits where
+# the second file would be staged.
+mkdir z && echo old > z/f && git add -A && g commit -qm z
+"$bin" run -- bash -c 'echo new > a-first && echo new > z/f && sleep 3' 2>"$t/log" &
+pid=$!
+sleep 1.5
+mkdir "z/.nodusfs-tmp-$pid"
+status=0
+wait $pid || status=$?
+[ "$status" = 1 ] && [ ! -e a-first ] && [ "$(cat z/f)" = old ] || { cat "$t/log"; fail "rollback"; }
+grep -q 'nothing was discarded' "$t/log" || fail "view not kept"
+rmdir "z/.nodusfs-tmp-$pid"
+
+# Commits on a side branch are kept too.
+run bash -c 'git checkout -qb side && echo s > side-file && git add side-file && g commit -qm on-side && git checkout -q -'
+[ "$(git log -1 --format=%s "$(git branch --list 'nodusfs/*/side' --format='%(refname:short)')")" = on-side ] || fail "side branch"
+git add -A && { git diff --cached --quiet || g commit -qm after-side; }
+
+# What an agent commits is kept on a branch; its changes arrive uncommitted.
+head=$(git log -1 --format=%s)
+run bash -c 'echo c > committed && git add committed && g commit -qm agent-work'
+branch=$(git branch --list 'nodusfs/*' --format='%(refname:short)' | grep -v '/side$' | tail -1)
+[ "$(git log -1 --format=%s "$branch")" = agent-work ] || fail "agent commit"
+[ "$(cat committed)" = c ] && [ "$(git log -1 --format=%s)" = "$head" ] || fail "commit leaked"
+
+# A submodule: edits to its files arrive even if the outer repository's ignore rules match them, and so do commits
+# made inside it.
+git init -q "$t/lib" && (cd "$t/lib" && echo v1 > kept.log && git add -f kept.log && g commit -qm lib)
+git -c protocol.file.allow=always submodule --quiet add "$t/lib" sub
+g commit -qm submodule
+run bash -c 'echo v2 > sub/kept.log'
+[ "$(cat sub/kept.log)" = v2 ] || fail "submodule file matched by an outer ignore rule"
+git -C sub checkout -q kept.log
+run bash -c 'cd sub && echo n > new && git add new && g commit -qm in-submodule'
+[ -n "$(git -C sub log --all --format=%s | grep -x in-submodule)" ] || fail "submodule commit"
+status=0
+(cd sub && "$bin" run --repo . -- true) 2>"$t/log" || status=$?
+[ "$status" != 0 ] && grep -q 'is a submodule' "$t/log" || fail "a submodule must be refused"
+
+# Linux: the repository's own path is the agent's view, so absolute paths stay inside it.
+if [ "$(uname)" = Linux ]; then
+    run bash -c "[ \"\$PWD\" = '$repo' ] && echo a > '$repo/absolute' && sleep 3" &
+    first=$!
+    sleep 1.5
+    [ ! -e absolute ] || fail "written to the real repository while running"
+    wait $first
+    [ "$(cat absolute)" = a ] || fail "absolute write lost"
+fi
+echo "swarm run: ok"

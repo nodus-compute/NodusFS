@@ -84,8 +84,82 @@ On Linux, many agents can work on one tree at once, each in its own kernel
 overlayfs over a shared copy, and merge their changes back without overwriting
 each other. Two agents can edit different lines of the same file.
 
+### Run agents
+
+Run each agent through `nodusfs run`, from inside your repository:
+
 ```sh
-cargo build --release                                       # then, as root:
+cargo install --git https://github.com/nodus-compute/NodusFS --bin nodusfs
+
+cd ~/code/app
+nodusfs run -- claude -p "fix the login bug" --permission-mode acceptEdits &
+nodusfs run -- claude -p "add rate limiting" --permission-mode acceptEdits &
+wait
+git diff
+```
+
+`claude -p` refuses to edit files unless told it may; to let it run commands too,
+add `--allowedTools`, for example `--allowedTools "Bash(cargo test *)"`.
+
+Any command works in place of `claude`. Each one gets its own copy-on-write view
+of the repository. When it succeeds, what it changed arrives in your working
+tree, uncommitted:
+
+- **Nothing is overwritten.** Each file is merged three ways: what the agent
+  started from, what it wrote, and what your repository holds now. Edits you or
+  another agent made meanwhile are kept. Changes to different lines of one file
+  merge, as in git.
+- **All or nothing.** If one file conflicts, or the command fails, none of that
+  run is merged. Its changes are kept on a `nodusfs/<id>-changes` branch, and
+  the message gives the command to merge them yourself:
+  `git cherry-pick --no-commit <branch>`, then resolve conflicts as usual (commit
+  or stash your own edits to those files first). If writing fails partway, what
+  was written is put back.
+- **Commits survive.** Commits the agent made, on any branch or in a submodule,
+  are fetched into `nodusfs/<id>/...` branches.
+- **Ignored files stay behind.** Build outputs and installed packages that git
+  ignores are visible to the agent but not copied back.
+
+| | Linux (5.11+) | macOS |
+|---|---|---|
+| Root | not needed | not needed |
+| The view | overlayfs, at your repository's own path | APFS clone, in a separate directory |
+| Agent writes to the repository by absolute path | stays in the view | **reaches your real repository** |
+
+This is not a sandbox: the agent runs as you and can touch anything you can.
+
+On Ubuntu 23.10 and later, allow NodusFS to create user namespaces, once:
+
+```sh
+sudo install -m755 ~/.cargo/bin/nodusfs /usr/local/bin/nodusfs
+sudo install -m644 packaging/apparmor.d/nodusfs /etc/apparmor.d/nodusfs
+sudo apparmor_parser -r /etc/apparmor.d/nodusfs
+```
+
+What a run adds around the command, measured on GitHub-hosted runners with
+`tests/run_overhead.sh`:
+
+| Repository | Linux, first run | Linux, later runs | macOS |
+|---|---|---|---|
+| 2,000 files, 8 MB | 0.5 s | 0.1 s | 0.3–0.5 s |
+| 20,000 files, 79 MB | 4 s | 0.4–0.5 s | 5–15 s |
+
+On macOS the cost is cloning and scanning the tree, every run. The runners are
+small virtual machines; a recent Mac should do better, but that has not been
+measured.
+
+Working state lives under `~/.local/state/nodusfs` (`--store` moves it), and can
+be deleted whenever no run is active, unless it holds saved work you want. Ignored files are part of each view, so a
+very large build directory slows every run. In a linked git worktree, the
+agent's git commands act on the real repository. Run from the outer repository,
+not from inside a submodule. Sockets, FIFOs and names that are not UTF-8 are not
+copied into or out of a view.
+
+### The steps on their own
+
+As root, `fork` and `join` separately, which keeps the mounts visible to every process:
+
+```sh
 nodusfs seal STORE SRC_DIR                                  # prints the layer id
 nodusfs fork --store STORE --ns main --layer LAYER a1 a2    # agents work in a1/merged, a2/merged
 nodusfs join --store STORE a1 a2                            # merges their changes as one generation
@@ -105,8 +179,9 @@ it first), which does read the whole tree. Publish before you `materialize` a
 namespace's head, and now and then in long runs: unpublished generations stay on
 disk until you do.
 
-**Security:** `fork`, `join` and `drop` run as root and read directories that
-agents wrote. This code has an integration test but no independent security review. Keep the
+**Security:** `fork`, `join` and `drop` can run as root, and read directories that
+agents wrote. `run` as an ordinary user keeps the agent's own permissions; it is
+not a sandbox. This code has an integration test but no independent security review. Keep the
 store and the directories that hold forks writable by root only, and do not rely
 on it as the only boundary around a hostile agent.
 

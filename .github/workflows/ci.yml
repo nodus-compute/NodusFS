@@ -27,6 +27,26 @@ jobs:
         run: |
           cargo build --release --bin nodusfs
           sudo tests/swarm_fork.sh target/release/nodusfs
+      - name: Run agents (Linux, unprivileged under Ubuntu's AppArmor restriction, and root)
+        if: runner.os == 'Linux'
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
+          sudo install -m755 target/release/nodusfs /usr/local/bin/nodusfs
+          sudo install -m644 packaging/apparmor.d/nodusfs /etc/apparmor.d/nodusfs
+          sudo apparmor_parser -r /etc/apparmor.d/nodusfs
+          tests/swarm_run.sh /usr/local/bin/nodusfs
+          sudo tests/swarm_run.sh /usr/local/bin/nodusfs
+          tests/run_overhead.sh /usr/local/bin/nodusfs
+      - name: Run agents (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          cargo build --release --bin nodusfs
+          tests/swarm_run.sh target/release/nodusfs
+          tests/run_overhead.sh target/release/nodusfs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nodusfs-${{ runner.os }}-${{ runner.arch }}
+          path: target/release/nodusfs
 
   proofs-and-charts:
     runs-on: ubuntu-latest

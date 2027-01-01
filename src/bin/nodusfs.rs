@@ -16,6 +16,9 @@
 //!   nodusfs join --store DIR DIR...                 publish each fork's changes; exit 3 on a conflict (Linux)
 //!   nodusfs drop --store DIR DIR...                 discard forks (Linux)
 //!   nodusfs publish --store DIR                     build layers for joined generations (Linux)
+//!   nodusfs run [--repo DIR] [--store DIR] -- CMD...
+//!                                                 run CMD in its own view of the repository around the current
+//!                                                 directory, merge what it changed back (Linux, macOS; no root)
 //!   nodusfs gc --store DIR [--keep-heads 16] [--keep-layers ID,ID...] [--dry-run]
 //!                                                 reclaim layers and chunks no head, recent head or pin uses
 //!   nodusfs pin|unpin --store DIR LAYER             keep a layer (and its chunks) through gc
@@ -136,6 +139,19 @@ fn swarm(cmd: &str, a: &Args) {
     }
 }
 
+/// `run`: one command in its own view of a repository, merged back when it succeeds.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn run_agent(argv: &[String]) {
+    let split = argv.iter().position(|a| a == "--").unwrap_or_else(|| die("run needs -- CMD..."));
+    let (a, cmd) = (parse(&argv[..split], &[]), &argv[split + 1..]);
+    if cmd.is_empty() || !a.rest.is_empty() || a.opts.keys().any(|k| k != "repo" && k != "store") {
+        die("usage: nodusfs run [--repo DIR] [--store DIR] -- CMD...");
+    }
+    let path = |k: &str| a.opts.get(k).map(PathBuf::from);
+    let code = nodusfs::run::run(path("repo"), path("store"), cmd).unwrap_or_else(|e| die(e));
+    std::process::exit(code);
+}
+
 fn owner(a: &Args) -> Option<(u32, u32)> {
     a.opts.get("owner").map(|o| {
         let (u, g) = o.split_once(':').unwrap_or_else(|| die("--owner is UID:GID"));
@@ -148,7 +164,8 @@ fn main() {
     let Some(cmd) = argv.first() else {
         die("usage: nodusfs seal|materialize|serve|token|pull|push|gc|pin|unpin|pack-seal|pack-wake|pack-serve|pack-bench ...")
     };
-    let a = parse(&argv[1..], &["skip-existing", "dry-run", "full"]);
+    let ours = if cmd == "run" { &argv[..0] } else { &argv[1..] };
+    let a = parse(ours, &["skip-existing", "dry-run", "full"]);
     let t = Instant::now();
     match cmd.as_str() {
         "seal" => {
@@ -262,6 +279,8 @@ fn main() {
         }
         #[cfg(target_os = "linux")]
         "fork" | "join" | "drop" | "publish" => swarm(cmd, &a),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        "run" => run_agent(&argv[1..]),
         "pack-seal" => run_pack_seal(&a),
         "pack-wake" => run_pack_wake(&a),
         "pack-serve" => run_pack_serve(&a),

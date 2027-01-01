@@ -7,7 +7,9 @@
 //! through user space and every agent shares one page cache. `join` costs what changed, not what the tree holds: it
 //! compares only the agents' upper directories with the generations made since they forked, and writes the merged
 //! changes as one more overlay layer (a delta) that the next `fork` stacks on top. The content-addressed layer is
-//! built later, by `publish_pending`, when something needs it. Mounting needs root.
+//! built later, by `publish_pending`, when something needs it. Mounting needs root, or a user namespace
+//! (`enter_namespace`), where overlayfs keeps its marks in `user.` attributes instead of `trusted.` ones.
+//! Changes under a `.git` directory are never merged: each agent's repository state is its own.
 //!
 //! State per namespace (`<store>/chains/`): the published head, the written-out tree forks stack on, the deltas
 //! numbered by generation, and the squash that stands in for the older ones. Every caller holds the store's lock.
@@ -46,6 +48,58 @@ fn check(ret: libc::c_int, what: &str) -> Result<(), FsError> {
     }
 }
 
+/// Whether this process mounts from inside a user namespace, or is an ordinary user who must.
+fn unprivileged() -> bool {
+    static ANSWER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ANSWER.get_or_init(|| {
+        // SAFETY: no arguments, no memory involved.
+        let root = unsafe { libc::geteuid() } == 0;
+        let identity = std::fs::read_to_string("/proc/self/uid_map")
+            .is_ok_and(|m| m.split_whitespace().eq(["0", "0", "4294967295"]));
+        !(root && identity)
+    })
+}
+
+/// Let an ordinary user mount: move this process, which must still have one thread, into its own user and mount
+/// namespaces. It keeps its user and group ids. The mounts are visible to it and its children only. Does nothing as
+/// root. Needs Linux 5.11.
+pub fn enter_namespace() -> Result<(), FsError> {
+    // SAFETY: no arguments, no memory involved.
+    let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+    if uid == 0 {
+        return Ok(());
+    }
+    // SAFETY: takes flags only.
+    check(unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNS) }, "create a user namespace")?;
+    let map = || -> std::io::Result<()> {
+        std::fs::write("/proc/self/setgroups", "deny")?;
+        std::fs::write("/proc/self/uid_map", format!("{uid} {uid} 1"))?;
+        std::fs::write("/proc/self/gid_map", format!("{gid} {gid} 1"))
+    };
+    map().map_err(|e| {
+        bad(format!("user namespace: {e} (Ubuntu 23.10+: install packaging/apparmor.d/nodusfs, see README)"))
+    })
+}
+
+/// A store's layers carry one kind of overlay attribute, so it is used either by root or by its ordinary owner.
+fn check_mode(root: &Path) -> Result<(), FsError> {
+    let (path, mine) = (root.join("overlay-xattr"), if unprivileged() { "user" } else { "trusted" });
+    match std::fs::read_to_string(&path) {
+        Ok(theirs) if theirs == mine => Ok(()),
+        Ok(_) => Err(bad("this store's forks were made by root and by an ordinary user: use one, or another store")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(std::fs::write(path, mine)?),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn opaque_attr() -> &'static std::ffi::CStr {
+    if unprivileged() {
+        c"user.overlay.opaque"
+    } else {
+        c"trusted.overlay.opaque"
+    }
+}
+
 fn mount_overlay(options: &str, on: &Path) -> Result<(), FsError> {
     let (kind, options, on_c) = (c"overlay", cstr(options)?, cstr(on)?);
     // SAFETY: every pointer is a NUL-terminated string that outlives the call.
@@ -56,7 +110,17 @@ fn mount_overlay(options: &str, on: &Path) -> Result<(), FsError> {
 fn unmount(on: &Path) -> Result<(), FsError> {
     let c = cstr(on)?;
     // SAFETY: `c` is a NUL-terminated string.
-    check(unsafe { libc::umount2(c.as_ptr(), 0) }, &format!("unmount {}", on.display()))
+    if unsafe { libc::umount2(c.as_ptr(), 0) } == 0 {
+        return Ok(());
+    }
+    match std::io::Error::last_os_error().raw_os_error() {
+        // Not mounted here: the namespace that mounted it is gone.
+        Some(libc::EINVAL | libc::ENOENT) => Ok(()),
+        // Something the agent left running still has it open. What it writes from now on is discarded.
+        // SAFETY: as above.
+        Some(libc::EBUSY) => check(unsafe { libc::umount2(c.as_ptr(), libc::MNT_DETACH) }, "detach"),
+        _ => check(-1, &format!("unmount {}", on.display())),
+    }
 }
 
 /// Flush everything written on the filesystem that holds `path`.
@@ -272,6 +336,15 @@ fn record_path(root: &Path, dir: &Path) -> PathBuf {
     root.join("forks").join(crate::chunk::addr_of(dir.as_os_str().as_encoded_bytes()))
 }
 
+/// One view of `layer` in `dir`, outside any namespace: `run` merges it back into a repository itself. Returns the
+/// directories under it.
+pub(crate) fn mount_snapshot(store: &NodusStore, root: &Path, layer: &LayerId, dir: &Path) -> Result<Vec<PathBuf>, FsError> {
+    check_mode(root)?;
+    let lower = tree_for(store, root, layer, None)?;
+    mount_forks(root, layer, "run", 0, &lower, &[dir.to_path_buf()], None)?;
+    Ok(lower)
+}
+
 /// Mount one agent view in each of `dirs` over `lower` (topmost first): the agent works in `<dir>/merged`.
 fn mount_forks(
     root: &Path,
@@ -298,10 +371,12 @@ fn mount_forks(
         let lowerdir: Vec<String> = lower.iter().map(|p| p.display().to_string()).collect();
         // `redirect_dir`, `metacopy` and `index` off keep the upper directory self-contained.
         let options = format!(
-            "lowerdir={},upperdir={},workdir={},redirect_dir=off,metacopy=off,index=off",
+            "lowerdir={},upperdir={},workdir={},metacopy=off,index=off,{}",
             lowerdir.join(":"),
             upper.display(),
-            work.display()
+            work.display(),
+            // The kernel takes no other redirect mode with `userxattr`.
+            if unprivileged() { "userxattr,redirect_dir=nofollow" } else { "redirect_dir=off" }
         );
         let record = serde_json::json!({ "layer": layer.0, "ns": ns, "owner": owner, "gen": gen, "lower": lower });
         std::fs::write(dir.join("fork.json"), record.to_string())?;
@@ -341,6 +416,8 @@ pub fn discard(root: &Path, dirs: &[PathBuf]) -> Result<(), FsError> {
                         let dir = dir.canonicalize()?;
                         record(root, &dir)?;
                         unmount(&dir.join("merged"))?;
+                        // Overlayfs leaves this without any permission bits.
+                        let _ = std::fs::set_permissions(dir.join("work/work"), std::fs::Permissions::from_mode(0o700));
                         std::fs::remove_dir_all(&dir)?;
                         let _ = std::fs::remove_file(record_path(root, &dir));
                     }
@@ -362,12 +439,12 @@ fn via_fd(f: &std::fs::File) -> PathBuf {
     PathBuf::from(format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(f)))
 }
 
-fn is_opaque(path: &Path) -> bool {
+pub(crate) fn is_opaque(path: &Path) -> bool {
     let Ok(p) = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()) else { return false };
     let mut value = [0u8; 4];
     // SAFETY: both strings are NUL-terminated and `value` is valid for its length.
     let n = unsafe {
-        libc::lgetxattr(p.as_ptr(), c"trusted.overlay.opaque".as_ptr(), value.as_mut_ptr().cast(), value.len())
+        libc::lgetxattr(p.as_ptr(), opaque_attr().as_ptr(), value.as_mut_ptr().cast(), value.len())
     };
     n == 1 && value[0] == b'y'
 }
@@ -535,7 +612,7 @@ fn contents(root: &Path, rel: &str, op: Op) -> Result<Vec<u8>, FsError> {
 }
 
 /// What `rel` is in a stack of read-only directories, topmost first, and the directory that has it.
-fn below<'a>(lower: &'a [PathBuf], rel: &str) -> Option<(&'a Path, std::fs::Metadata)> {
+pub(crate) fn below<'a>(lower: &'a [PathBuf], rel: &str) -> Option<(&'a Path, std::fs::Metadata)> {
     for layer in lower {
         let (mut path, mut opaque) = (layer.clone(), false);
         let mut parts = rel.split('/').peekable();
@@ -705,7 +782,7 @@ fn remove_any(path: &Path) -> Result<(), FsError> {
 fn set_opaque(path: &Path) -> Result<(), FsError> {
     let p = cstr(path)?;
     // SAFETY: both strings are NUL-terminated and the value is one valid byte.
-    let r = unsafe { libc::lsetxattr(p.as_ptr(), c"trusted.overlay.opaque".as_ptr(), b"y".as_ptr().cast(), 1, 0) };
+    let r = unsafe { libc::lsetxattr(p.as_ptr(), opaque_attr().as_ptr(), b"y".as_ptr().cast(), 1, 0) };
     check(r, &format!("opaque {}", path.display()))
 }
 
@@ -907,6 +984,7 @@ pub fn fork(
 ) -> Result<(), FsError> {
     // Mount options and fork records need paths that mean the same from any working directory.
     let root = &root.canonicalize()?;
+    check_mode(root)?;
     let head = match head_on_disk(root, ns) {
         Some(head) => head,
         None => {
@@ -955,13 +1033,15 @@ pub struct Joined {
 /// changes into one layer.
 pub fn join(root: &Path, open: Open, dirs: &[PathBuf]) -> Result<Joined, FsError> {
     let root = &root.canonicalize()?;
+    check_mode(root)?;
     let jobs = crate::worker_count(dirs.len());
     let read = |dir: &PathBuf| -> Result<(PathBuf, Record, Set), FsError> {
         let record = record(root, dir)?;
         // The agent owns its upper directory. Closing the fork to everyone but root keeps it from changing what is
         // being merged.
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
-        let set = scan(&dir.join("upper"), &record.lower)?;
+        let mut set = scan(&dir.join("upper"), &record.lower)?;
+        set.ops.retain(|p, _| !p.split('/').any(|part| part == ".git"));
         Ok((dir.clone(), record, set))
     };
     let read = &read;

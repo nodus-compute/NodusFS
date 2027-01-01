@@ -1,0 +1,9 @@
+# Ubuntu 23.10+ forbids unprivileged user namespaces unless a program's profile allows them. This allows them for
+# NodusFS (and what it runs) only, instead of for the whole system.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile nodusfs /usr/local/bin/nodusfs flags=(unconfined) {
+  userns,
+  include if exists <local/nodusfs>
+}
