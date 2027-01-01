@@ -5,7 +5,8 @@
 //!
 //! The repository is the destination and may have moved on since the view was made: the user edited it, or another
 //! agent's changes arrived. So every path is a three-way comparison of the view's starting tree (`base`), the view
-//! (`new`) and the repository (`now`). All or nothing: one path that cannot be merged and nothing is written.
+//! (`new`) and the repository (`now`). All or nothing: one path that cannot be merged and nothing is written, and a
+//! failure while writing puts back what was already written.
 
 use crate::FsError;
 use std::collections::BTreeSet;
@@ -34,13 +35,36 @@ pub fn find(root: &Path, p: &str) -> Option<PathBuf> {
     Some(path)
 }
 
+/// The names in a directory. One that is not UTF-8 cannot be merged: it is left alone, with a warning.
 pub fn names(dir: &Path) -> Result<BTreeSet<String>, FsError> {
-    std::fs::read_dir(dir)?
-        .map(|e| {
-            let name = e?.file_name().into_string();
-            name.map_err(|n| FsError::BadLayer(format!("name is not UTF-8: {n:?}")))
-        })
-        .collect()
+    let mut out = BTreeSet::new();
+    for entry in std::fs::read_dir(dir)? {
+        match entry?.file_name().into_string() {
+            Ok(name) => out.insert(name),
+            Err(name) => {
+                eprintln!("nodusfs: warning: left alone, the name is not UTF-8: {}", dir.join(name).display());
+                false
+            }
+        };
+    }
+    Ok(out)
+}
+
+/// `find`, and the names on disk are exactly these: a case-insensitive filesystem also answers to other spellings,
+/// which would make a rename that changes only case look like no change.
+fn exact(found: Option<PathBuf>, p: &str) -> Option<PathBuf> {
+    let found = found?;
+    if cfg!(target_os = "macos") {
+        let mut at = found.as_path();
+        for _ in p.split('/') {
+            let (dir, name) = (at.parent()?, at.file_name()?);
+            if !std::fs::read_dir(dir).ok()?.any(|e| e.is_ok_and(|e| e.file_name() == name)) {
+                return None;
+            }
+            at = dir;
+        }
+    }
+    Some(found)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -98,39 +122,42 @@ pub fn compare(
     untouched: &dyn Fn(&str) -> bool,
     out: &mut BTreeSet<String>,
 ) -> Result<(), FsError> {
-    walk(base, new, p, false, untouched, out)
+    let (in_base, in_new) = (base.get(p).is_some(), find(new, p).is_some());
+    walk(base, new, p, (in_base, in_new), false, untouched, out)
 }
 
-/// `in_dir`: the directory holding `p` is a real directory in the view, so what `untouched` says of `p` can be
-/// believed (reached through a symlink, a moved file would still look as it did).
+/// `listed`: whether each side's directory listing names `p`, exactly as spelled. `in_dir`: the directory holding `p`
+/// is a real directory in the view, so what `untouched` says of `p` can be believed (reached through a symlink, a
+/// moved file would still look as it did).
 fn walk(
     base: &dyn Base,
     new: &Path,
     p: &str,
+    listed: (bool, bool),
     in_dir: bool,
     untouched: &dyn Fn(&str) -> bool,
     out: &mut BTreeSet<String>,
 ) -> Result<(), FsError> {
-    if in_dir && untouched(p) {
+    if in_dir && listed == (true, true) && untouched(p) {
         return Ok(());
     }
     if p.split('/').any(|part| part == ".git") {
         return Ok(());
     }
-    let (was, is) = (base.get(p), find(new, p));
+    let was = base.get(p).filter(|_| listed.0);
+    let is = find(new, p).filter(|_| listed.1);
     let (was_dir, is_dir) = (kind(was.as_deref()) == Some(Kind::Dir), kind(is.as_deref()) == Some(Kind::Dir));
     if !p.is_empty() && !same(was.as_deref(), is.as_deref())? {
         out.insert(p.to_owned());
     }
-    let mut below = BTreeSet::new();
-    if was_dir {
-        below.extend(base.names(p)?);
-    }
-    if let (true, Some(dir)) = (is_dir, &is) {
-        below.extend(names(dir)?);
-    }
-    for name in below {
-        walk(base, new, &join(p, &name), is_dir, untouched, out)?;
+    let before = if was_dir { base.names(p)? } else { BTreeSet::new() };
+    let after = match &is {
+        Some(dir) if is_dir => names(dir)?,
+        _ => BTreeSet::new(),
+    };
+    for name in before.union(&after) {
+        let listed = (before.contains(name), after.contains(name));
+        walk(base, new, &join(p, name), listed, is_dir, untouched, out)?;
     }
     Ok(())
 }
@@ -186,17 +213,92 @@ fn merge_lines(was: Option<&Path>, now: Option<&Path>, new: &Path) -> Result<Opt
     Ok(diffy::merge_bytes(&base, &ours, &theirs).ok().map(|data| (data, exec)))
 }
 
+/// What is at a path, cheap to compare: a save by anyone else changes it. Directories only by kind, since applying
+/// changes their times.
+fn stamp(path: Option<&Path>) -> Option<[i64; 5]> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::symlink_metadata(path?).ok()?;
+    if m.is_dir() {
+        return Some([0; 5]);
+    }
+    Some([m.ino() as i64, m.size() as i64, m.mtime(), m.mtime_nsec(), i64::from(m.mode())])
+}
+
+/// What was at each written path, to put back if writing fails.
+struct Undo {
+    dir: PathBuf,
+    done: Vec<(PathBuf, Before)>,
+    saved: usize,
+}
+
+enum Before {
+    Nothing,
+    File(PathBuf),
+    Link(PathBuf),
+    Dir(std::fs::Permissions),
+}
+
+impl Undo {
+    fn note(&mut self, path: &Path) -> Result<(), FsError> {
+        let before = match kind(Some(path)) {
+            None => Before::Nothing,
+            Some(Kind::Dir) => Before::Dir(std::fs::symlink_metadata(path)?.permissions()),
+            Some(Kind::Link) => Before::Link(std::fs::read_link(path)?),
+            Some(_) => {
+                std::fs::create_dir_all(&self.dir)?;
+                self.saved += 1;
+                let copy = self.dir.join(self.saved.to_string());
+                std::fs::copy(path, &copy)?;
+                Before::File(copy)
+            }
+        };
+        self.done.push((path.to_path_buf(), before));
+        Ok(())
+    }
+
+    /// Newest first. Carries on past errors, so that as much as possible is put back.
+    fn run(&self) -> bool {
+        let mut whole = true;
+        for (path, before) in self.done.iter().rev() {
+            let now = kind(Some(path));
+            if matches!(before, Before::Dir(_)) && now == Some(Kind::Dir) {
+                continue;
+            }
+            let cleared = match now {
+                None => Ok(()),
+                Some(Kind::Dir) => std::fs::remove_dir(path),
+                Some(_) => std::fs::remove_file(path),
+            };
+            let restored = cleared.and_then(|()| match before {
+                Before::Nothing => Ok(()),
+                Before::File(copy) => std::fs::copy(copy, path).map(drop),
+                Before::Link(target) => std::os::unix::fs::symlink(target, path),
+                Before::Dir(mode) => std::fs::create_dir(path).and_then(|()| std::fs::set_permissions(path, mode.clone())),
+            });
+            whole &= restored.is_ok();
+        }
+        whole
+    }
+}
+
 /// Apply the view's changes at `paths` to `repo`. `Err` inside lists the paths that cannot be merged, and then the
-/// repository has not been written.
+/// repository has not been written. `undo` is a directory to keep originals in while writing.
 pub fn apply(
     base: &dyn Base,
     new: &Path,
     paths: &BTreeSet<String>,
     repo: &Path,
+    undo: &Path,
 ) -> Result<Result<Applied, Vec<String>>, FsError> {
     let (mut plan, mut conflicts, mut out) = (Vec::new(), Vec::new(), Applied::default());
     'paths: for p in paths {
-        let (was, is, now) = (base.get(p), find(new, p), find(repo, p));
+        let (was, is, now) = (exact(base.get(p), p), exact(find(new, p), p), exact(find(repo, p), p));
+        // Taken before anything reads the file, so that a save from here on is noticed.
+        let seen = stamp(now.as_deref());
+        if kind(is.as_deref()) == Some(Kind::Other) {
+            eprintln!("nodusfs: warning: not copied back, it is a socket, FIFO or device: {p}");
+            continue;
+        }
         // Unchanged by the agent, or the repository already has it.
         if same(is.as_deref(), was.as_deref())? || same(now.as_deref(), is.as_deref())? {
             continue;
@@ -204,8 +306,8 @@ pub fn apply(
         let Some(is) = is else {
             match (kind(was.as_deref()), kind(now.as_deref())) {
                 (_, None) => {}
-                (Some(Kind::Dir), Some(Kind::Dir)) => plan.push((p, Action::Remove)),
-                _ if same(now.as_deref(), was.as_deref())? => plan.push((p, Action::Remove)),
+                (Some(Kind::Dir), Some(Kind::Dir)) => plan.push((p, seen, Action::Remove)),
+                _ if same(now.as_deref(), was.as_deref())? => plan.push((p, seen, Action::Remove)),
                 _ => conflicts.push(p.clone()),
             }
             continue;
@@ -225,15 +327,15 @@ pub fn apply(
         }
         if kind(now.as_deref()) == Some(Kind::Dir) {
             if emptied(base, repo, p, paths)? {
-                plan.push((p, Action::Copy));
+                plan.push((p, seen, Action::Copy));
             } else {
                 conflicts.push(p.clone());
             }
         } else if same(now.as_deref(), was.as_deref())? {
-            plan.push((p, Action::Copy));
+            plan.push((p, seen, Action::Copy));
         } else if let Some((data, exec)) = merge_lines(was.as_deref(), now.as_deref(), &is)? {
             out.merged += 1;
-            plan.push((p, Action::Write(data, exec)));
+            plan.push((p, seen, Action::Write(data, exec)));
         } else {
             conflicts.push(p.clone());
         }
@@ -242,17 +344,38 @@ pub fn apply(
         return Ok(Err(conflicts));
     }
     out.changes = plan.len();
-    // Removals deepest first, so that directories are empty by their turn; then the rest, parents first.
-    for (p, _) in plan.iter().rev().filter(|(_, a)| matches!(a, Action::Remove)) {
-        remove(&repo.join(p))?;
-    }
-    for (p, action) in &plan {
-        match action {
-            Action::Remove => {}
-            Action::Copy => put(&new.join(p), &repo.join(p), None)?,
-            Action::Write(data, exec) => put(&new.join(p), &repo.join(p), Some((data, *exec)))?,
+    let mut undo = Undo { dir: undo.to_path_buf(), done: Vec::new(), saved: 0 };
+    let written = (|| -> Result<(), FsError> {
+        // Removals deepest first, so that directories are empty by their turn; then the rest, parents first.
+        let removals = plan.iter().rev().filter(|(_, _, a)| matches!(a, Action::Remove));
+        let puts = plan.iter().filter(|(_, _, a)| !matches!(a, Action::Remove));
+        for (p, seen, action) in removals.chain(puts) {
+            let to = repo.join(p);
+            let now = stamp(exact(find(repo, p), p).as_deref());
+            // A directory in the way has been emptied and removed by now.
+            if now != *seen && !(*seen == Some([0; 5]) && now.is_none()) {
+                return Err(FsError::Conflict(format!("{p} changed while it was being merged")));
+            }
+            let missing: Vec<&Path> = to.ancestors().skip(1).take_while(|a| kind(Some(a)).is_none()).collect();
+            for dir in missing.into_iter().rev() {
+                undo.note(dir)?;
+                std::fs::create_dir(dir)?;
+            }
+            undo.note(&to)?;
+            match action {
+                Action::Remove => remove(&to)?,
+                Action::Copy => put(&new.join(p), &to, None)?,
+                Action::Write(data, exec) => put(&new.join(p), &to, Some((data, *exec)))?,
+            }
         }
+        Ok(())
+    })();
+    if let Err(e) = written {
+        let whole = undo.run();
+        let state = if whole { "the repository is as it was" } else { "some files could not be put back" };
+        return Err(FsError::BadLayer(format!("{e}; {state} (originals in {})", undo.dir.display())));
     }
+    let _ = std::fs::remove_dir_all(&undo.dir);
     Ok(Ok(out))
 }
 
@@ -284,14 +407,26 @@ fn put(from: &Path, to: &Path, merged: Option<(&[u8], bool)>) -> Result<(), FsEr
     if old == Some(Kind::Dir) {
         std::fs::remove_dir(to)?;
     }
-    // A tracked file can sit under an ignored directory, which is not among the paths applied.
-    if let Some(parent) = to.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
     let tmp = to.with_file_name(format!(".nodusfs-tmp-{}", std::process::id()));
     let _ = std::fs::remove_file(&tmp);
+    let staged = stage(from, to, &tmp, old, mode, merged).and_then(|()| Ok(std::fs::rename(&tmp, to)?));
+    if staged.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    staged
+}
+
+/// Write what will replace `to` at `tmp`.
+fn stage(
+    from: &Path,
+    to: &Path,
+    tmp: &Path,
+    old: Option<Kind>,
+    mode: u32,
+    merged: Option<(&[u8], bool)>,
+) -> Result<(), FsError> {
     if kind(Some(from)) == Some(Kind::Link) {
-        std::os::unix::fs::symlink(std::fs::read_link(from)?, &tmp)?;
+        std::os::unix::fs::symlink(std::fs::read_link(from)?, tmp)?;
     } else {
         let exec = merged.map_or(mode & 0o111 != 0, |(_, exec)| exec);
         let mut keep = match old {
@@ -306,13 +441,12 @@ fn put(from: &Path, to: &Path, merged: Option<(&[u8], bool)>) -> Result<(), FsEr
             keep
         };
         match merged {
-            Some((data, _)) => std::fs::write(&tmp, data)?,
+            Some((data, _)) => std::fs::write(tmp, data)?,
             None => {
-                std::fs::copy(from, &tmp)?;
+                std::fs::copy(from, tmp)?;
             }
         }
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(keep))?;
+        std::fs::set_permissions(tmp, std::fs::Permissions::from_mode(keep))?;
     }
-    std::fs::rename(&tmp, to)?;
     Ok(())
 }

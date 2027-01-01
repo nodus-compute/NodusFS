@@ -612,8 +612,14 @@ pub struct SealedFile {
 /// checked before any data is read, and the bytes actually read are checked again, so a tree that grows while it
 /// is sealed cannot exceed the limit. Returns the layer and every regular file with its SHA-256.
 pub fn seal_tree_checked(store: &NodusStore, root: &Path, limits: SealLimits) -> Result<(LayerId, Vec<SealedFile>), FsError> {
+    let (layer, files, _) = seal(store, root, limits)?;
+    Ok((layer, files))
+}
+
+/// Also returns how many entries `walk` left out.
+fn seal(store: &NodusStore, root: &Path, limits: SealLimits) -> Result<(LayerId, Vec<SealedFile>, u64), FsError> {
     use sha2::{Digest, Sha256};
-    let (found, _) = walk(root, &[String::new()])?;
+    let (found, skipped) = walk(root, &[String::new()])?;
     if found.len() > limits.max_entries {
         return Err(bad(format!("tree has {} entries, over the limit of {}", found.len(), limits.max_entries)));
     }
@@ -646,12 +652,18 @@ pub fn seal_tree_checked(store: &NodusStore, root: &Path, limits: SealLimits) ->
     }
     validate(&entries)?;
     files.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok((store.seal_entries(entries, true)?, files))
+    Ok((store.seal_entries(entries, true)?, files, skipped))
 }
 
 /// Seal the tree under `root` into a layer in `store`.
 pub fn seal_tree(store: &NodusStore, root: &Path) -> Result<LayerId, FsError> {
-    Ok(seal_tree_checked(store, root, SealLimits::NONE)?.0)
+    Ok(seal(store, root, SealLimits::NONE)?.0)
+}
+
+/// `seal_tree`, and the number of entries it could not hold.
+pub fn seal_tree_counted(store: &NodusStore, root: &Path) -> Result<(LayerId, u64), FsError> {
+    let (layer, _, skipped) = seal(store, root, SealLimits::NONE)?;
+    Ok((layer, skipped))
 }
 
 /// Write a sealed tree from `store` under `dest`.

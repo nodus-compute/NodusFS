@@ -44,42 +44,59 @@ pub fn run(repo: Option<PathBuf>, store: Option<PathBuf>, cmd: &[String]) -> Res
         return Err(bad("the store cannot be inside the repository"));
     }
     if repo.join(".git").is_file() {
-        eprintln!("nodusfs: warning: {} is a linked worktree, so git commands there act on the real repository", repo.display());
+        eprintln!(
+            "nodusfs: warning: {} is a linked worktree or submodule: its git directory is outside it, so the agent's git \
+             commands act on the real repository",
+            repo.display()
+        );
     }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
     let id = format!("{}-{}", now.as_secs(), std::process::id());
 
     // Other agents start and merge while this one works; the lock keeps either from seeing the other half done.
     let lock = crate::gc::lock_store_wait(&store)?;
-    let head = git_head(&repo);
     let view = View::new(&repo, &store, &store.join("runs").join(&id))?;
     drop(lock);
 
     let status = view.command(cmd, &repo, &inside)?;
 
     let _lock = crate::gc::lock_store_wait(&store)?;
+    match merge_back(&view, &repo, &store, &id, status) {
+        Ok(code) => {
+            view.discard()?;
+            Ok(code)
+        }
+        Err(e) => {
+            eprintln!("nodusfs: {e}");
+            eprintln!("nodusfs: nothing was discarded: what the agent wrote is under {}", view.dir.display());
+            Ok(1)
+        }
+    }
+}
+
+fn merge_back(view: &View, repo: &Path, store: &Path, id: &str, status: std::process::ExitStatus) -> Result<i32, FsError> {
+    // First, so that commits survive whatever goes wrong with the files.
+    keep_commits(repo, view.root(), &format!("nodusfs/{id}"))?;
     let mut paths = view.changes()?;
-    drop_ignored(&repo, view.root(), &mut paths)?;
-    keep_commits(&repo, view.root(), head.as_deref(), &id);
+    drop_ignored(repo, view.root(), &mut paths)?;
     let code = match status.code() {
-        Some(0) => match apply::apply(&view, view.root(), &paths, &repo)? {
+        Some(0) => match apply::apply(view, view.root(), &paths, repo, &store.join("undo").join(id))? {
             Ok(done) => {
                 eprintln!("nodusfs: {} paths changed in {} ({} line-merged)", done.changes, repo.display(), done.merged);
                 0
             }
             Err(conflicts) => {
                 eprintln!("nodusfs: conflict, nothing merged: {}", conflicts.join(", "));
-                save(&view, &paths, &store.join("saved").join(&id))?;
+                save(view, &paths, &store.join("saved").join(id))?;
                 3
             }
         },
         code => {
             eprintln!("nodusfs: the command failed, nothing merged");
-            save(&view, &paths, &store.join("saved").join(&id))?;
+            save(view, &paths, &store.join("saved").join(id))?;
             code.unwrap_or(1)
         }
     };
-    view.discard()?;
     Ok(code)
 }
 
@@ -128,27 +145,50 @@ fn git(dir: &Path, args: &[&str]) -> Command {
     c
 }
 
-fn git_head(dir: &Path) -> Option<String> {
-    let out = git(dir, &["rev-parse", "--verify", "-q", "HEAD"]).stderr(Stdio::null()).output().ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+fn git_lines(dir: &Path, args: &[&str]) -> Vec<String> {
+    let out = git(dir, args).stderr(Stdio::null()).output();
+    let text = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    text.lines().map(str::to_owned).collect()
 }
 
-/// Commits the agent made would go with its view: fetch them into a branch of the repository.
-fn keep_commits(repo: &Path, view: &Path, before: Option<&str>, id: &str) {
-    if !repo.join(".git").is_dir() {
-        return;
+/// Commits the agent made would go with its view: fetch every ref that names one the repository does not have into a
+/// branch under `prefix`, in the repository and in its submodules.
+fn keep_commits(repo: &Path, view: &Path, prefix: &str) -> Result<(), FsError> {
+    if !repo.join(".git").exists() || !view.join(".git").exists() {
+        return Ok(());
     }
-    let after = git_head(view);
-    if after.is_none() || after.as_deref() == before {
-        return;
+    let mut refs: Vec<(String, String)> = git_lines(view, &["for-each-ref", "--format=%(objectname) %(refname)"])
+        .iter()
+        .filter_map(|l| l.split_once(' ').map(|(a, b)| (a.to_owned(), b.to_owned())))
+        .filter(|(_, name)| !name.starts_with("refs/remotes/"))
+        .collect();
+    refs.extend(git_lines(view, &["rev-parse", "--verify", "-q", "HEAD"]).pop().map(|sha| (sha, "HEAD".to_owned())));
+    let mut kept = std::collections::HashSet::new();
+    // `HEAD` last: it is named only if no branch holds its commit.
+    for (sha, name) in refs {
+        let known = git(repo, &["cat-file", "-e", &sha]).stderr(Stdio::null()).status()?.success();
+        if known || !kept.insert(sha) {
+            continue;
+        }
+        let short = name.strip_prefix("refs/heads/").or_else(|| name.strip_prefix("refs/")).unwrap_or("detached");
+        let short = if short == "HEAD" { "detached" } else { short };
+        let branch = format!("{prefix}/{short}");
+        let fetched = git(repo, &["fetch", "-q", "--no-tags", "--no-recurse-submodules"])
+            .arg(view)
+            .arg(format!("+{name}:refs/heads/{branch}"))
+            .status()?;
+        if !fetched.success() {
+            return Err(bad(format!("could not keep the agent's commits ({name} in {})", view.display())));
+        }
+        eprintln!("nodusfs: the agent's commits are on branch {branch} of {}", repo.display());
     }
-    let branch = format!("nodusfs/{id}");
-    let fetched = git(repo, &["fetch", "-q", "--no-tags"]).arg(view).arg(format!("+HEAD:refs/heads/{branch}")).status();
-    if fetched.is_ok_and(|s| s.success()) {
-        eprintln!("nodusfs: the agent's commits are on branch {branch}");
-    } else {
-        eprintln!("nodusfs: warning: could not keep the agent's commits");
+    // Mode 160000: a submodule.
+    for line in git_lines(view, &["ls-files", "--stage"]) {
+        if let Some((_, path)) = line.starts_with("160000 ").then(|| line.split_once('\t')).flatten() {
+            keep_commits(&repo.join(path), &view.join(path), prefix)?;
+        }
     }
+    Ok(())
 }
 
 /// Leave out what git ignores and does not track, as the agent's `.gitignore` has it: build outputs and installed
@@ -173,9 +213,14 @@ fn drop_ignored(repo: &Path, view: &Path, paths: &mut BTreeSet<String>) -> Resul
     let mut ignored = ignored_in(view, &there)?;
     ignored.extend(ignored_in(repo, &gone)?);
     let mut tracked = BTreeSet::new();
+    // Submodules included, and every directory on the way to a tracked file: replacing one is not ignorable.
     for dir in [repo, view] {
-        let listed = git(dir, &["ls-files", "-z"]).output()?;
-        tracked.extend(listed.stdout.split(|&b| b == 0).map(|p| String::from_utf8_lossy(p).into_owned()));
+        let listed = git(dir, &["ls-files", "-z", "--recurse-submodules"]).output()?;
+        for file in listed.stdout.split(|&b| b == 0) {
+            let file = String::from_utf8_lossy(file).into_owned();
+            tracked.extend(file.match_indices('/').map(|(i, _)| file[..i].to_owned()));
+            tracked.insert(file);
+        }
     }
     for p in ignored {
         if !tracked.contains(&p) {
@@ -215,15 +260,21 @@ fn ignored_in(dir: &Path, paths: &[(&str, bool)]) -> Result<Vec<String>, FsError
     Ok(names.map(|p| String::from_utf8_lossy(p).trim_end_matches('/').to_owned()).collect())
 }
 
+fn ignore(signals: &[libc::c_int]) {
+    for &signal in signals {
+        // SAFETY: setting a signal to be ignored touches no memory of ours.
+        unsafe { libc::signal(signal, libc::SIG_IGN) };
+    }
+}
+
 /// Wait for the command. Ctrl-C goes to it too: it decides what that means, and this process stays to clean up.
 fn wait(mut command: Command, program: &str) -> Result<std::process::ExitStatus, FsError> {
     let mut child = command.spawn().map_err(|e| bad(format!("{program}: {e}")))?;
-    // SAFETY: setting a signal to be ignored touches no memory of ours.
-    unsafe {
-        libc::signal(libc::SIGINT, libc::SIG_IGN);
-        libc::signal(libc::SIGQUIT, libc::SIG_IGN);
-    }
-    Ok(child.wait()?)
+    ignore(&[libc::SIGINT, libc::SIGQUIT]);
+    let status = child.wait()?;
+    // Closing the terminal or a polite kill must not stop a merge halfway.
+    ignore(&[libc::SIGTERM, libc::SIGHUP]);
+    Ok(status)
 }
 
 #[cfg(target_os = "linux")]
@@ -239,7 +290,13 @@ struct View {
 impl View {
     fn new(repo: &Path, store: &Path, dir: &Path) -> Result<View, FsError> {
         let open = crate::store::NodusStore::open(crate::StoreConfig::new(store))?;
-        let layer = crate::posix::seal_tree(&open, repo)?;
+        let (layer, left_out) = crate::posix::seal_tree_counted(&open, repo)?;
+        if left_out > 0 {
+            eprintln!(
+                "nodusfs: warning: {left_out} entries are not in the agent's view (sockets, FIFOs, names that are not \
+                 UTF-8, .nodusfs directories); they stay as they are in the repository"
+            );
+        }
         let lower = crate::fork::mount_snapshot(&open, store, &layer, dir)?;
         let dir = dir.canonicalize()?;
         Ok(View { store: store.to_path_buf(), merged: dir.join("merged"), dir, lower })
@@ -371,6 +428,9 @@ impl View {
                 if path.is_dir() && !path.is_symlink() {
                     stack.push(p);
                 } else if let Some(s) = stamp(&path) {
+                    if std::fs::read_link(&path).is_ok_and(|to| to.starts_with(repo)) {
+                        eprintln!("nodusfs: warning: {p} links to an absolute path: writing through it changes the real file");
+                    }
                     stamps.insert(p, s);
                 }
             }

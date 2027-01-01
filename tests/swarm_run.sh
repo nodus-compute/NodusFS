@@ -84,11 +84,45 @@ status=0
 run bash -c 'echo bad > src/lines; exit 7' || status=$?
 [ "$status" = 7 ] && git diff --quiet || fail "failed command"
 
+# A rename that changes only case arrives.
+echo r > Name && git add -A && g commit -qm name
+run mv Name name
+[ "$(ls | grep -ix name)" = name ] && [ "$(cat name)" = r ] || fail "case-only rename"
+git add -A && g commit -qm renamed
+
+# A FIFO is not copied back, and does not stop the rest.
+run bash -c 'mkfifo pipe && echo a > beside'
+[ ! -e pipe ] && [ "$(cat beside)" = a ] || fail "fifo"
+
+# A tracked file in an ignored directory: replacing the directory keeps neither half of the change.
+mkdir build && echo k > build/keep && git add -f build/keep && g commit -qm keep
+run bash -c 'rm -rf build && echo x > build'
+[ -f build ] && [ "$(cat build)" = x ] || fail "ignored directory with a tracked file"
+git add -A && g commit -qm replaced
+
+# A write that fails partway leaves the repository as it was, and the agent's work in place.
+mkdir locked && echo l > locked/f && git add -A && g commit -qm locked
+chmod 555 locked
+if [ "$(id -u)" != 0 ]; then
+    status=0
+    run bash -c 'echo changed > committed-first && echo changed > locked/f && chmod u+w locked' 2>"$t/log" || status=$?
+    [ "$status" = 1 ] && [ ! -e committed-first ] && [ "$(cat locked/f)" = l ] || { cat "$t/log"; fail "rollback"; }
+    grep -q 'nothing was discarded' "$t/log" || fail "view not kept"
+fi
+chmod 755 locked
+git add -A && { git diff --cached --quiet || g commit -qm after; }
+
+# Commits on a side branch are kept too.
+run bash -c 'git checkout -qb side && echo s > side-file && git add side-file && g commit -qm on-side && git checkout -q -'
+[ "$(git log -1 --format=%s "$(git branch --list 'nodusfs/*/side' --format='%(refname:short)')")" = on-side ] || fail "side branch"
+git add -A && { git diff --cached --quiet || g commit -qm after-side; }
+
 # What an agent commits is kept on a branch; its changes arrive uncommitted.
+head=$(git log -1 --format=%s)
 run bash -c 'echo c > committed && git add committed && g commit -qm agent-work'
-branch=$(git branch --list 'nodusfs/*' --format='%(refname:short)' | tail -1)
+branch=$(git branch --list 'nodusfs/*' --format='%(refname:short)' | grep -v '/side$' | tail -1)
 [ "$(git log -1 --format=%s "$branch")" = agent-work ] || fail "agent commit"
-[ "$(cat committed)" = c ] && [ "$(git log -1 --format=%s)" = linked ] || fail "commit leaked"
+[ "$(cat committed)" = c ] && [ "$(git log -1 --format=%s)" = "$head" ] || fail "commit leaked"
 
 # Linux: the repository's own path is the agent's view, so absolute paths stay inside it.
 if [ "$(uname)" = Linux ]; then
