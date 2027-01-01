@@ -128,11 +128,22 @@ sudo install -m644 packaging/apparmor.d/nodusfs /etc/apparmor.d/nodusfs
 sudo apparmor_parser -r /etc/apparmor.d/nodusfs
 ```
 
+What a run adds around the command, measured on GitHub-hosted runners with
+`tests/run_overhead.sh`:
+
+| Repository | Linux, first run | Linux, later runs | macOS |
+|---|---|---|---|
+| 2,000 files, 8 MB | 0.5 s | 0.1 s | 0.3–0.5 s |
+| 20,000 files, 79 MB | 4 s | 0.4–0.5 s | 5–15 s |
+
+On macOS the cost is cloning and scanning the tree, every run. The runners are
+small virtual machines; a recent Mac should do better, but that has not been
+measured.
+
 Working state lives under `~/.local/state/nodusfs` (`--store` moves it), and can
-be deleted whenever no run is active. On Linux each run first hashes the whole
-repository, ignored files included, so a very large build directory slows the
-start. In a linked git worktree, the agent's git commands act on the real
-repository.
+be deleted whenever no run is active. Ignored files are part of each view, so a
+very large build directory slows every run. In a linked git worktree, the
+agent's git commands act on the real repository.
 
 ### The steps on their own
 
