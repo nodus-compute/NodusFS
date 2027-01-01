@@ -123,7 +123,8 @@ fn save(view: &View, paths: &BTreeSet<String>, to: &Path) -> Result<(), FsError>
 
 fn git(dir: &Path, args: &[&str]) -> Command {
     let mut c = Command::new("git");
-    c.arg("-C").arg(dir).args(args);
+    // The view's configuration is the agent's to write: nothing in it gets to start a program here.
+    c.args(["-c", "core.fsmonitor=false", "-C"]).arg(dir).args(args);
     c
 }
 

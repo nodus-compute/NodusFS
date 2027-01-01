@@ -269,6 +269,10 @@ fn put(from: &Path, to: &Path, merged: Option<(&[u8], bool)>) -> Result<(), FsEr
     if old == Some(Kind::Dir) {
         std::fs::remove_dir(to)?;
     }
+    // A tracked file can sit under an ignored directory, which is not among the paths applied.
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
     let tmp = to.with_file_name(format!(".nodusfs-tmp-{}", std::process::id()));
     let _ = std::fs::remove_file(&tmp);
     if kind(Some(from)) == Some(Kind::Link) {
