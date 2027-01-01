@@ -74,9 +74,9 @@ grep -qx both src/lines || fail "retried on the updated file"
 git checkout -q .
 
 # A swarm: one run per task. Two tasks append to one file, so one must be run again; the third fails.
-printf '# tasks\na\n\nb\nc\n' > "$t/tasks"
+printf '# tasks\na\n\nb\n#c\n' > "$t/tasks"
 status=0
-"$bin" swarm "$t/tasks" -- bash -c '[ "$0" != c ] || exit 7; echo "$0" >> list; sleep 2' '{}' 2>"$t/log" || status=$?
+"$bin" swarm "$t/tasks" -- bash -c '[ "$0" != "#c" ] || exit 7; echo "$0" >> list; sleep 2' '{}' 2>"$t/log" || status=$?
 [ "$status" = 1 ] && grep -q '2 of 3 tasks merged' "$t/log" || { cat "$t/log"; fail "swarm"; }
 [ "$(sort list | tr '\n' ' ')" = "a b " ] || fail "swarm results"
 rm list
@@ -153,6 +153,26 @@ rmdir "z/.nodusfs-tmp-$pid"
 run bash -c 'git checkout -qb side && echo s > side-file && git add side-file && g commit -qm on-side && git checkout -q -'
 [ "$(git log -1 --format=%s "$(git branch --list 'nodusfs/*/side' --format='%(refname:short)')")" = on-side ] || fail "side branch"
 git add -A && { git diff --cached --quiet || g commit -qm after-side; }
+
+# An annotated tag on a commit no branch holds.
+run bash -c 'echo t > tagged && git add tagged && g commit -qm tagged && g tag -a -m v v1 && git reset -q --hard HEAD~1'
+[ "$(git log -1 --format=%s "$(git branch --list 'nodusfs/*/tags/v1' --format='%(refname:short)')")" = tagged ] || fail "annotated tag"
+
+# A change of case in work that is not merged is on its branch.
+status=0
+run bash -c 'mv name NAME; exit 7' 2>"$t/log" || status=$?
+branch=$(sed -n 's/^nodusfs: to merge them yourself: git cherry-pick --no-commit //p' "$t/log")
+[ "$status" = 7 ] && git ls-tree --name-only "$branch" | grep -qx NAME || fail "case-only rename in saved work"
+
+# Asked to end, it ends the agent and keeps what was done.
+"$bin" run -- bash -c 'echo half > halfway; sleep 30; echo done > finished' 2>"$t/log" &
+pid=$!
+sleep 3
+kill -TERM "$pid"
+status=0
+wait $pid || status=$?
+branch=$(sed -n 's/^nodusfs: to merge them yourself: git cherry-pick --no-commit //p' "$t/log")
+[ "$status" != 0 ] && [ ! -e halfway ] && [ "$(git show "$branch:halfway")" = half ] || { cat "$t/log"; fail "terminated run"; }
 
 # What an agent commits is kept on a branch; its changes arrive uncommitted.
 head=$(git log -1 --format=%s)

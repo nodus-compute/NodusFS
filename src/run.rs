@@ -13,7 +13,7 @@ use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 
 fn bad(msg: impl Into<String>) -> FsError {
     FsError::BadLayer(msg.into())
@@ -71,7 +71,7 @@ pub fn run(repo: Option<PathBuf>, store: Option<PathBuf>, cmd: &[String], option
     let (repo, store) = locate(repo, store, &cwd)?;
     let inside = cwd.strip_prefix(&repo).unwrap_or(Path::new("")).to_path_buf();
     if repo.join(".git").is_file() {
-        eprintln!(
+        say!(
             "nodusfs: warning: {} is a linked worktree: its git directory is outside it, so the agent's git \
              commands act on the real repository",
             repo.display()
@@ -87,6 +87,11 @@ pub fn run(repo: Option<PathBuf>, store: Option<PathBuf>, cmd: &[String], option
         let lock = crate::gc::lock_store_wait(&store)?;
         let view = View::new(&repo, &store, &store.join("runs").join(&id))?;
         drop(lock);
+        if STOP.load(Ordering::SeqCst) {
+            view.discard()?;
+            return Ok(3);
+        }
+        say!("nodusfs: working in {}", view.dir.display());
 
         let status = view.command(cmd, &repo, &inside, previous.as_deref(), options)?;
 
@@ -94,8 +99,8 @@ pub fn run(repo: Option<PathBuf>, store: Option<PathBuf>, cmd: &[String], option
         let outcome = match merge_back(&view, &repo, &store, &id, status) {
             Ok(outcome) => outcome,
             Err(e) => {
-                eprintln!("nodusfs: {e}");
-                eprintln!("nodusfs: nothing was discarded: what the agent wrote is under {}", view.dir.display());
+                say!("nodusfs: {e}");
+                say!("nodusfs: nothing was discarded: what the agent wrote is under {}", view.dir.display());
                 return Ok(1);
             }
         };
@@ -103,10 +108,10 @@ pub fn run(repo: Option<PathBuf>, store: Option<PathBuf>, cmd: &[String], option
         match outcome {
             Outcome::Merged => return Ok(0),
             Outcome::Failed(code) => return Ok(code),
-            Outcome::Conflict(branch) if attempt < options.retries => {
+            Outcome::Conflict(branch) if attempt < options.retries && !STOP.load(Ordering::SeqCst) => {
                 attempt += 1;
                 previous = branch;
-                eprintln!("nodusfs: running it again on the updated repository ({attempt} of {})", options.retries);
+                say!("nodusfs: running it again on the updated repository ({attempt} of {})", options.retries);
             }
             Outcome::Conflict(_) => return Ok(3),
         }
@@ -125,29 +130,24 @@ fn merge_back(view: &View, repo: &Path, store: &Path, id: &str, status: std::pro
     keep_commits(repo, view.root(), &format!("nodusfs/{id}"))?;
     let mut paths = view.changes()?;
     drop_ignored(repo, view.root(), &mut paths)?;
-    Ok(match status.code() {
+    let code = if ENDING.load(Ordering::SeqCst) { None } else { status.code() };
+    Ok(match code {
         Some(0) => match apply::apply(view, view.root(), &paths, repo, &store.join("undo").join(id))? {
             Ok(done) => {
-                eprintln!("nodusfs: {} paths changed in {} ({} line-merged)", done.changes, repo.display(), done.merged);
+                say!("nodusfs: {} paths changed in {} ({} line-merged)", done.changes, repo.display(), done.merged);
                 Outcome::Merged
             }
             Err(conflicts) => {
-                eprintln!("nodusfs: conflict, nothing merged: {}", conflicts.join(", "));
+                say!("nodusfs: conflict, nothing merged: {}", conflicts.join(", "));
                 Outcome::Conflict(keep_work(view, &paths, repo, store, id)?)
             }
         },
         code => {
-            eprintln!("nodusfs: the command failed, nothing merged");
+            say!("nodusfs: the command failed, nothing merged");
             keep_work(view, &paths, repo, store, id)?;
             Outcome::Failed(code.unwrap_or(1))
         }
     })
-}
-
-static STOP: AtomicBool = AtomicBool::new(false);
-
-extern "C" fn stop(_: libc::c_int) {
-    STOP.store(true, Ordering::SeqCst);
 }
 
 /// One `run` of `cmd` for each line of `tasks`, `jobs` at a time, each with its own log. The task replaces `{}` in the
@@ -161,17 +161,14 @@ pub fn swarm(
     options: Options,
 ) -> Result<i32, FsError> {
     let text = std::fs::read_to_string(tasks).map_err(|e| bad(format!("{}: {e}", tasks.display())))?;
-    let tasks: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).collect();
+    let tasks: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty() && *l != "#" && !l.starts_with("# ")).collect();
     let cwd = std::env::current_dir()?.canonicalize()?;
     let (repo, store) = locate(repo, store, &cwd)?;
     let logs = store.join("swarm").join(timestamp());
     std::fs::create_dir_all(&logs)?;
     let exe = std::env::current_exe()?;
-    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
-        // SAFETY: the handler only stores to an atomic. Programs started from here get the default back.
-        unsafe { libc::signal(signal, stop as *const () as libc::sighandler_t) };
-    }
-    eprintln!("nodusfs: {} tasks, {jobs} at a time, logs in {}", tasks.len(), logs.display());
+    watch(&SIGNALS);
+    say!("nodusfs: {} tasks, {jobs} at a time, logs in {}", tasks.len(), logs.display());
 
     let one = |n: usize, task: &str| -> Result<bool, FsError> {
         let log = logs.join(format!("{n}.log"));
@@ -187,22 +184,22 @@ pub fn swarm(
             run.arg("--allow-repo-writes");
         }
         run.arg("--").args(&args).stdin(Stdio::null()).stdout(out.try_clone()?).stderr(out);
-        eprintln!("nodusfs: [{n}] started: {task}");
+        say!("nodusfs: [{n}] started: {task}");
         let status = run.status()?;
         let said = String::from_utf8_lossy(&std::fs::read(&log)?).into_owned();
         let last = |start: &str| said.lines().rev().find(|l| l.starts_with(start));
         match status.code() {
             Some(0) => {
                 let what = last("nodusfs: ").and_then(|l| l.strip_prefix("nodusfs: ")).unwrap_or_default();
-                eprintln!("nodusfs: [{n}] merged: {what}");
+                say!("nodusfs: [{n}] merged: {what}");
             }
             Some(3) if last("nodusfs: conflict").is_some() => {
-                eprintln!("nodusfs: [{n}] conflict: {task}");
+                say!("nodusfs: [{n}] conflict: {task}");
                 if let Some(how) = last("nodusfs: to merge them yourself") {
-                    eprintln!("{how}");
+                    say!("{how}");
                 }
             }
-            _ => eprintln!("nodusfs: [{n}] failed, see {}", log.display()),
+            _ => say!("nodusfs: [{n}] failed, see {}", log.display()),
         }
         Ok(status.success())
     };
@@ -219,14 +216,14 @@ pub fn swarm(
                             merged.fetch_add(1, Ordering::SeqCst);
                         }
                         Ok(false) => {}
-                        Err(e) => eprintln!("nodusfs: [{}] {e}", i + 1),
+                        Err(e) => say!("nodusfs: [{}] {e}", i + 1),
                     }
                 }
             });
         }
     });
     let merged = merged.into_inner();
-    eprintln!("nodusfs: {merged} of {} tasks merged into {}", tasks.len(), repo.display());
+    say!("nodusfs: {merged} of {} tasks merged into {}", tasks.len(), repo.display());
     Ok(i32::from(merged != tasks.len()))
 }
 
@@ -253,11 +250,12 @@ fn keep_work(view: &View, paths: &BTreeSet<String>, repo: &Path, store: &Path, i
     let _ = std::fs::remove_file(index);
     match made {
         Ok(true) => {
-            eprintln!("nodusfs: to merge them yourself: git cherry-pick --no-commit {branch}");
+            say!("nodusfs: (commit what is uncommitted in those files first; do not discard it)");
+            say!("nodusfs: to merge them yourself: git cherry-pick --no-commit {branch}");
             return Ok(Some(branch));
         }
         Ok(false) => {}
-        Err(e) => eprintln!("nodusfs: warning: no branch for them, only the files above: {e}"),
+        Err(e) => say!("nodusfs: warning: no branch for them, only the files above: {e}"),
     }
     Ok(None)
 }
@@ -272,6 +270,19 @@ fn commit_work(view: &View, paths: &BTreeSet<String>, repo: &Path, index: &Path,
         }
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
     };
+    // A branch built here cannot hold changes inside a submodule: those are only in the saved files.
+    let modules: Vec<String> = git_lines(repo, &["ls-files", "--stage"])
+        .iter()
+        .filter_map(|l| l.starts_with("160000 ").then(|| l.split_once('\t')).flatten())
+        .map(|(_, path)| path.to_owned())
+        .collect();
+    let inside = |p: &String| modules.iter().any(|m| p.strip_prefix(m.as_str()).is_some_and(|r| r.is_empty() || r.starts_with('/')));
+    let all = paths.len();
+    let paths: BTreeSet<String> = paths.iter().filter(|p| !inside(p)).cloned().collect();
+    if paths.len() != all {
+        say!("nodusfs: changes inside submodules are only in the saved files, not on the branch");
+    }
+    let paths = &paths;
     let head = git_lines(repo, &["rev-parse", "--verify", "-q", "HEAD"]).pop();
     if let Some(head) = &head {
         run(&["read-tree", head])?;
@@ -317,9 +328,9 @@ fn commit_work(view: &View, paths: &BTreeSet<String>, repo: &Path, index: &Path,
         }
         Ok(())
     };
-    stage(&|p| view.get(p))?;
+    stage(&|p| apply::exact(view.get(p), p))?;
     let start = commit(head.as_deref(), "nodusfs: what the agent started from")?;
-    stage(&|p| apply::find(view.root(), p))?;
+    stage(&|p| apply::exact(apply::find(view.root(), p), p))?;
     let done = commit(Some(&start), "nodusfs: what the agent changed")?;
     // Only directories differed: nothing git can hold.
     if git(repo, &["diff", "--quiet", &start, &done]).status()?.success() {
@@ -333,7 +344,7 @@ fn commit_work(view: &View, paths: &BTreeSet<String>, repo: &Path, index: &Path,
 fn save(view: &View, paths: &BTreeSet<String>, to: &Path) -> Result<(), FsError> {
     let mut removed = String::new();
     for p in paths {
-        let Some(from) = apply::find(view.root(), p) else {
+        let Some(from) = apply::exact(apply::find(view.root(), p), p) else {
             removed.push_str(p);
             removed.push('\n');
             continue;
@@ -352,7 +363,7 @@ fn save(view: &View, paths: &BTreeSet<String>, to: &Path) -> Result<(), FsError>
     if !paths.is_empty() {
         std::fs::create_dir_all(to)?;
         std::fs::write(to.join("removed"), removed)?;
-        eprintln!("nodusfs: this agent's changes are in {}", to.display());
+        say!("nodusfs: this agent's changes are in {}", to.display());
     }
     Ok(())
 }
@@ -376,7 +387,7 @@ fn keep_commits(repo: &Path, view: &Path, prefix: &str) -> Result<(), FsError> {
     if !repo.join(".git").exists() || !view.join(".git").exists() {
         return Ok(());
     }
-    let mut refs: Vec<(String, String)> = git_lines(view, &["for-each-ref", "--format=%(objectname) %(refname)"])
+    let mut refs: Vec<(String, String)> = git_lines(view, &["for-each-ref", "--format=%(if)%(*objectname)%(then)%(*objectname)%(else)%(objectname)%(end) %(refname)"])
         .iter()
         .filter_map(|l| l.split_once(' ').map(|(a, b)| (a.to_owned(), b.to_owned())))
         .filter(|(_, name)| !name.starts_with("refs/remotes/"))
@@ -386,20 +397,17 @@ fn keep_commits(repo: &Path, view: &Path, prefix: &str) -> Result<(), FsError> {
     // `HEAD` last: it is named only if no branch holds its commit.
     for (sha, name) in refs {
         let known = git(repo, &["cat-file", "-e", &sha]).stderr(Stdio::null()).status()?.success();
-        if known || !kept.insert(sha) {
+        if known || !kept.insert(sha.clone()) {
             continue;
         }
         let short = name.strip_prefix("refs/heads/").or_else(|| name.strip_prefix("refs/")).unwrap_or("detached");
         let short = if short == "HEAD" { "detached" } else { short };
         let branch = format!("{prefix}/{short}");
-        let fetched = git(repo, &["fetch", "-q", "--no-tags", "--no-recurse-submodules"])
-            .arg(view)
-            .arg(format!("+{name}:refs/heads/{branch}"))
-            .status()?;
-        if !fetched.success() {
+        let fetched = git(repo, &["fetch", "-q", "--no-tags", "--no-recurse-submodules"]).arg(view).arg(&name).status()?;
+        if !fetched.success() || !git(repo, &["update-ref", &format!("refs/heads/{branch}"), &sha]).status()?.success() {
             return Err(bad(format!("could not keep the agent's commits ({name} in {})", view.display())));
         }
-        eprintln!("nodusfs: the agent's commits are on branch {branch} of {}", repo.display());
+        say!("nodusfs: the agent's commits are on branch {branch} of {}", repo.display());
     }
     // Mode 160000: a submodule.
     for line in git_lines(view, &["ls-files", "--stage"]) {
@@ -479,37 +487,48 @@ fn ignored_in(dir: &Path, paths: &[(&str, bool)]) -> Result<Vec<String>, FsError
     Ok(names.map(|p| String::from_utf8_lossy(p).trim_end_matches('/').to_owned()).collect())
 }
 
-fn ignore(signals: &[libc::c_int]) {
+/// Ctrl-C was pressed, or the process was asked to end: no further agent is started.
+static STOP: AtomicBool = AtomicBool::new(false);
+/// Asked to end (`SIGTERM`, `SIGHUP`): what the agent had done so far is saved, not merged.
+static ENDING: AtomicBool = AtomicBool::new(false);
+/// The agent being waited for, or 0.
+static AGENT: AtomicI32 = AtomicI32::new(0);
+
+extern "C" fn note(signal: libc::c_int) {
+    STOP.store(true, Ordering::SeqCst);
+    if signal == libc::SIGTERM || signal == libc::SIGHUP {
+        ENDING.store(true, Ordering::SeqCst);
+        let agent = AGENT.load(Ordering::SeqCst);
+        if agent > 0 {
+            // SAFETY: `kill` is safe in a signal handler and touches no memory.
+            unsafe { libc::kill(agent, signal) };
+        }
+    }
+}
+
+const SIGNALS: [libc::c_int; 4] = [libc::SIGINT, libc::SIGQUIT, libc::SIGTERM, libc::SIGHUP];
+
+/// Handle `signals` with `note`, except those this process was started ignoring (a background job, `nohup`).
+fn watch(signals: &[libc::c_int]) {
     for &signal in signals {
-        // SAFETY: setting a signal to be ignored touches no memory of ours.
-        unsafe { libc::signal(signal, libc::SIG_IGN) };
+        // SAFETY: the handler only uses atomics and `kill`. Programs started from here get the default back.
+        unsafe {
+            if libc::signal(signal, note as *const () as libc::sighandler_t) == libc::SIG_IGN {
+                libc::signal(signal, libc::SIG_IGN);
+            }
+        }
     }
 }
 
 /// Wait for the command. Ctrl-C goes to it too: it decides what that means, and this process stays to clean up.
+/// A request to end is passed on to it.
 fn wait(mut command: Command, program: &str) -> Result<std::process::ExitStatus, FsError> {
-    const SIGNALS: [libc::c_int; 4] = [libc::SIGINT, libc::SIGQUIT, libc::SIGTERM, libc::SIGHUP];
-    static FIRST: std::sync::OnceLock<[libc::sighandler_t; 4]> = std::sync::OnceLock::new();
-    let first = FIRST.get_or_init(|| {
-        SIGNALS.map(|signal| {
-            // SAFETY: reads a disposition by setting it and putting it back.
-            unsafe {
-                let old = libc::signal(signal, libc::SIG_DFL);
-                libc::signal(signal, old);
-                old
-            }
-        })
-    });
-    for (signal, &old) in SIGNALS.into_iter().zip(first) {
-        // SAFETY: restores what was there.
-        unsafe { libc::signal(signal, old) };
-    }
     let mut child = command.spawn().map_err(|e| bad(format!("{program}: {e}")))?;
-    ignore(&[libc::SIGINT, libc::SIGQUIT]);
-    let status = child.wait()?;
-    // Closing the terminal or a polite kill must not stop a merge halfway.
-    ignore(&[libc::SIGTERM, libc::SIGHUP]);
-    Ok(status)
+    AGENT.store(child.id() as i32, Ordering::SeqCst);
+    watch(&SIGNALS);
+    let status = child.wait();
+    AGENT.store(0, Ordering::SeqCst);
+    Ok(status?)
 }
 
 #[cfg(target_os = "linux")]
@@ -527,7 +546,7 @@ impl View {
         let open = crate::store::NodusStore::open(crate::StoreConfig::new(store))?;
         let (layer, left_out) = crate::posix::seal_tree_counted(&open, repo)?;
         if left_out > 0 {
-            eprintln!(
+            say!(
                 "nodusfs: warning: {left_out} entries are not in the agent's view (sockets, FIFOs, names that are not \
                  UTF-8, .nodusfs directories); they stay as they are in the repository"
             );
@@ -701,7 +720,7 @@ impl View {
                     stack.push(p);
                 } else if let Some(s) = stamp(&entry.path()) {
                     if kind.is_symlink() && std::fs::read_link(entry.path()).is_ok_and(|to| to.starts_with(repo)) {
-                        eprintln!("nodusfs: warning: {p} links to an absolute path into the real repository, not the agent's copy");
+                        say!("nodusfs: warning: {p} links to an absolute path into the real repository, not the agent's copy");
                     }
                     stamps.insert(p, s);
                 }
@@ -730,7 +749,7 @@ impl View {
             command.arg(&cmd[0]);
             command
         } else {
-            eprintln!("nodusfs: warning: already in a sandbox, so writes to the repository by absolute path are not blocked");
+            say!("nodusfs: warning: already in a sandbox, so writes to the repository by absolute path are not blocked");
             Command::new(&cmd[0])
         };
         command.args(&cmd[1..]).current_dir(&cwd).env("PWD", &cwd);

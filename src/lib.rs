@@ -12,6 +12,15 @@
 pub use store::{NodusStore, open_session_on};
 pub use gc_floating::{GcCandidate, GcMarker, GcMode, GcReport};
 
+/// `eprintln!` that gives up quietly when nothing is reading: a run must outlive its terminal to save the work.
+#[cfg(unix)]
+macro_rules! say {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($arg)*);
+    }};
+}
+
 #[cfg(unix)]
 pub mod apply;
 pub mod chunk;
