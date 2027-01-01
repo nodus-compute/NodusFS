@@ -154,6 +154,7 @@ tree, uncommitted:
 This is not a sandbox: the agent runs as you and can touch anything else you
 can. On macOS, a program that starts its own `sandbox-exec` sandbox cannot do so
 inside this one: pass `--allow-repo-writes`, which drops the protection.
+`ps` and `top`, which a sandbox may not start, run outside it.
 
 On Ubuntu 23.10 and later, allow NodusFS to create user namespaces, once:
 
@@ -168,8 +169,8 @@ What a run adds around the command, measured on GitHub-hosted runners with
 
 | Repository | Linux, first run | Linux, later runs | macOS |
 |---|---|---|---|
-| 2,000 files, 8 MB | 0.5 s | 0.1 s | 0.3–0.5 s |
-| 20,000 files, 79 MB | 4 s | 0.4–0.5 s | 5–15 s |
+| 2,000 files, 8 MB | 0.4 s | 0.1–0.2 s | 0.2–0.4 s |
+| 20,000 files, 79 MB | 4 s | 0.4–0.6 s | 2–4 s |
 
 On macOS the cost is cloning and scanning the tree, every run. The runners are
 small virtual machines; a recent Mac should do better, but that has not been
