@@ -10,6 +10,7 @@
 use crate::apply::{self, Base};
 use crate::FsError;
 use std::collections::BTreeSet;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -92,13 +93,13 @@ fn merge_back(view: &View, repo: &Path, store: &Path, id: &str, status: std::pro
             }
             Err(conflicts) => {
                 eprintln!("nodusfs: conflict, nothing merged: {}", conflicts.join(", "));
-                save(view, &paths, &store.join("saved").join(id))?;
+                keep_work(view, &paths, repo, store, id)?;
                 3
             }
         },
         code => {
             eprintln!("nodusfs: the command failed, nothing merged");
-            save(view, &paths, &store.join("saved").join(id))?;
+            keep_work(view, &paths, repo, store, id)?;
             code.unwrap_or(1)
         }
     };
@@ -113,6 +114,91 @@ fn default_store(repo: &Path) -> Result<PathBuf, FsError> {
         .ok_or_else(|| bad("HOME is not set: pass --store DIR"))?;
     let hash = crate::chunk::addr_of(repo.as_os_str().as_encoded_bytes());
     Ok(state.join("nodusfs").join(&hash[..16]))
+}
+
+/// Keep work that was not merged: as files in the store and, in a git repository, as a branch to apply by hand.
+fn keep_work(view: &View, paths: &BTreeSet<String>, repo: &Path, store: &Path, id: &str) -> Result<(), FsError> {
+    save(view, paths, &store.join("saved").join(id))?;
+    if paths.is_empty() || !repo.join(".git").exists() {
+        return Ok(());
+    }
+    // Beside the `nodusfs/<id>/` branches of the agent's own commits, so neither can be in the other's way.
+    let branch = format!("nodusfs/{id}-changes");
+    let index = store.join("saved").join(id).join("index");
+    match commit_work(view, paths, repo, &index, &branch) {
+        Ok(true) => eprintln!("nodusfs: to merge them yourself: git cherry-pick --no-commit {branch}"),
+        Ok(false) => {}
+        Err(e) => eprintln!("nodusfs: warning: no branch for them, only the files above: {e}"),
+    }
+    let _ = std::fs::remove_file(index);
+    Ok(())
+}
+
+/// Put `branch` on two commits: the files the agent started from, then what it made of them, so that cherry-picking
+/// the last one applies the agent's changes and nothing else. Neither the repository's index nor its files are touched.
+fn commit_work(view: &View, paths: &BTreeSet<String>, repo: &Path, index: &Path, branch: &str) -> Result<bool, FsError> {
+    let run = |args: &[&str]| -> Result<String, FsError> {
+        let out = git(repo, args).env("GIT_INDEX_FILE", index).stderr(Stdio::inherit()).output()?;
+        if !out.status.success() {
+            return Err(bad(format!("git {} failed", args[0])));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    };
+    let head = git_lines(repo, &["rev-parse", "--verify", "-q", "HEAD"]).pop();
+    if let Some(head) = &head {
+        run(&["read-tree", head])?;
+    }
+    let commit = |parent: Option<&str>, message: &str| -> Result<String, FsError> {
+        let tree = run(&["write-tree"])?;
+        let mut args = vec!["-c", "user.name=nodusfs", "-c", "user.email=nodusfs@localhost"];
+        args.extend(["commit-tree", &tree, "-m", message]);
+        if let Some(parent) = parent {
+            args.extend(["-p", parent]);
+        }
+        run(&args)
+    };
+    let stage = |at: &dyn Fn(&str) -> Option<PathBuf>| -> Result<(), FsError> {
+        let mut add = Vec::new();
+        // Removals first: a directory may have become a file, or a file a directory.
+        for p in paths {
+            let found = at(p).and_then(|f| std::fs::symlink_metadata(&f).ok().map(|m| (f, m)));
+            match found {
+                Some((f, m)) if m.is_file() => {
+                    let mode = if m.permissions().mode() & 0o111 != 0 { "100755" } else { "100644" };
+                    add.push((p, f, mode));
+                }
+                Some((f, m)) if m.file_type().is_symlink() => add.push((p, f, "120000")),
+                _ => {
+                    run(&["update-index", "--force-remove", "--", p])?;
+                }
+            }
+        }
+        for (p, file, mode) in add {
+            let sha = if mode == "120000" {
+                let mut child = git(repo, &["hash-object", "-w", "--stdin"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+                let target = std::fs::read_link(&file)?;
+                let mut stdin = child.stdin.take().ok_or_else(|| bad("git hash-object: no stdin"))?;
+                std::io::Write::write_all(&mut stdin, target.as_os_str().as_encoded_bytes())?;
+                drop(stdin);
+                String::from_utf8_lossy(&child.wait_with_output()?.stdout).trim().to_owned()
+            } else {
+                let file = file.to_str().ok_or_else(|| bad("a path that is not UTF-8"))?;
+                run(&["hash-object", "-w", &format!("--path={p}"), file])?
+            };
+            run(&["update-index", "--add", "--replace", "--cacheinfo", &format!("{mode},{sha},{p}")])?;
+        }
+        Ok(())
+    };
+    stage(&|p| view.get(p))?;
+    let start = commit(head.as_deref(), "nodusfs: what the agent started from")?;
+    stage(&|p| apply::find(view.root(), p))?;
+    let done = commit(Some(&start), "nodusfs: what the agent changed")?;
+    // Only directories differed: nothing git can hold.
+    if git(repo, &["diff", "--quiet", &start, &done]).status()?.success() {
+        return Ok(false);
+    }
+    run(&["update-ref", &format!("refs/heads/{branch}"), &done])?;
+    Ok(true)
 }
 
 /// Copy what the view changed to `to`, so that work which was not merged is not lost.

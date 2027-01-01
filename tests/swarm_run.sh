@@ -49,12 +49,17 @@ git add -A && g commit -qm two-agents
 run bash -c 'sleep 2; edit "s/^5$/five/" src/lines' &
 first=$!
 status=0
-run bash -c 'sleep 1; edit "s/^5$/FIVE/" src/lines; sleep 3' 2>"$t/log" || status=$?
+run bash -c 'sleep 1; edit "s/^5$/FIVE/" src/lines; echo n > extra; rm link; sleep 3' 2>"$t/log" || status=$?
 wait $first || status=$?
 [ "$status" = 3 ] || { cat "$t/log"; fail "expected a conflict, got $status"; }
 saved=$(sed -n 's/^nodusfs: this agent.s changes are in //p' "$t/log")
 grep -qx -e five -e FIVE "$saved/files/src/lines" || fail "saved work"
 git checkout -q .
+# The same work as a branch: applied with git, it brings the edit, the new file and the removal, and only those.
+branch=$(sed -n 's/^nodusfs: to merge them yourself: git cherry-pick --no-commit //p' "$t/log")
+git cherry-pick --no-commit "$branch" || fail "cherry-pick of saved work"
+[ "$(git diff --cached --name-status | tr '\t\n' '  ')" = "A extra D link M src/lines " ] || fail "saved branch contents"
+git reset -q --hard
 
 # The user edits while an agent works: other lines merge, the same line is the user's.
 repo=$(pwd)

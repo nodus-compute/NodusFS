@@ -92,11 +92,14 @@ Run each agent through `nodusfs run`, from inside your repository:
 cargo install --git https://github.com/nodus-compute/NodusFS --bin nodusfs
 
 cd ~/code/app
-nodusfs run -- claude -p "fix the login bug" &
-nodusfs run -- claude -p "add rate limiting" &
+nodusfs run -- claude -p "fix the login bug" --permission-mode acceptEdits &
+nodusfs run -- claude -p "add rate limiting" --permission-mode acceptEdits &
 wait
 git diff
 ```
+
+`claude -p` refuses to edit files unless told it may; to let it run commands too,
+add `--allowedTools`, for example `--allowedTools "Bash(cargo test *)"`.
 
 Any command works in place of `claude`. Each one gets its own copy-on-write view
 of the repository. When it succeeds, what it changed arrives in your working
@@ -107,8 +110,11 @@ tree, uncommitted:
   another agent made meanwhile are kept. Changes to different lines of one file
   merge, as in git.
 - **All or nothing.** If one file conflicts, or the command fails, none of that
-  run is merged. Its files are saved and the message says where. If writing
-  fails partway, what was written is put back.
+  run is merged. Its changes are kept on a `nodusfs/<id>-changes` branch, and
+  the message gives the command to merge them yourself:
+  `git cherry-pick --no-commit <branch>`, then resolve conflicts as usual (commit
+  or stash your own edits to those files first). If writing fails partway, what
+  was written is put back.
 - **Commits survive.** Commits the agent made, on any branch or in a submodule,
   are fetched into `nodusfs/<id>/...` branches.
 - **Ignored files stay behind.** Build outputs and installed packages that git
