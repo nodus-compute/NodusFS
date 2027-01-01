@@ -1,0 +1,69 @@
+# Pushing a tag `vX.Y.Z` that matches Cargo.toml builds the binaries, publishes them, and installs them back.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu }
+          - { os: macos-14, target: aarch64-apple-darwin }
+          - { os: macos-14, target: x86_64-apple-darwin }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag matches the crate version
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - run: rustup target add ${{ matrix.target }}
+      - run: cargo build --release --locked --bin nodusfs --target ${{ matrix.target }}
+      - run: |
+          mkdir dist
+          tar -czf dist/nodusfs-${{ matrix.target }}.tar.gz -C target/${{ matrix.target }}/release nodusfs
+          cd dist && shasum -a 256 *.tar.gz > nodusfs-${{ matrix.target }}.tar.gz.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: dist/
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - run: gh release create "$GITHUB_REF_NAME" dist/* install.sh packaging/apparmor.d/nodusfs --verify-tag --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  install:
+    needs: publish
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-22.04-arm, macos-14, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the published binary and run an agent with it
+        run: |
+          curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/install.sh" | sh
+          if [ "$RUNNER_OS" = Linux ] && [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ]; then
+            sudo install -m755 "$HOME/.local/bin/nodusfs" /usr/local/bin/nodusfs
+            sudo install -m644 packaging/apparmor.d/nodusfs /etc/apparmor.d/nodusfs
+            sudo apparmor_parser -r /etc/apparmor.d/nodusfs
+            tests/swarm_run.sh /usr/local/bin/nodusfs
+          else
+            tests/swarm_run.sh "$HOME/.local/bin/nodusfs"
+          fi

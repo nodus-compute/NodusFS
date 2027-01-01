@@ -86,10 +86,17 @@ each other. Two agents can edit different lines of the same file.
 
 ### Run agents
 
-Run each agent through `nodusfs run`, from inside your repository:
+Install a released binary (Linux and macOS, x86-64 and ARM):
 
 ```sh
-cargo install --git https://github.com/nodus-compute/NodusFS --bin nodusfs
+curl -fsSL https://github.com/nodus-compute/NodusFS/releases/latest/download/install.sh | sh
+```
+
+or build it: `cargo install --git https://github.com/nodus-compute/NodusFS --bin nodusfs`.
+
+Then run each agent through `nodusfs run`, from inside your repository:
+
+```sh
 
 cd ~/code/app
 nodusfs run -- claude -p "fix the login bug" --permission-mode acceptEdits &
@@ -100,6 +107,24 @@ git diff
 
 `claude -p` refuses to edit files unless told it may; to let it run commands too,
 add `--allowedTools`, for example `--allowedTools "Bash(cargo test *)"`.
+
+For several tasks at once, put one on each line of a file and use `swarm`:
+
+```sh
+cat > tasks.txt <<'END'
+fix the login bug
+add rate limiting to the API
+write docs for the config file
+END
+nodusfs swarm --jobs 3 tasks.txt -- claude -p --permission-mode acceptEdits
+```
+
+Each task is added as the command's last argument, or replaces `{}` in it (use
+`{}` if an option such as `--allowedTools` would swallow a trailing argument).
+Each run has its own log, and a summary says what merged, conflicted or failed.
+A run that conflicts is run once more on the updated repository
+(`--retry N`; `nodusfs run` does not retry unless asked). On the second attempt
+`NODUSFS_PREVIOUS` names the branch holding the first.
 
 Any command works in place of `claude`. Each one gets its own copy-on-write view
 of the repository. When it succeeds, what it changed arrives in your working
@@ -124,14 +149,16 @@ tree, uncommitted:
 |---|---|---|
 | Root | not needed | not needed |
 | The view | overlayfs, at your repository's own path | APFS clone, in a separate directory |
-| Agent writes to the repository by absolute path | stays in the view | **reaches your real repository** |
+| Agent writes to the repository by absolute path | stays in the view | refused (`sandbox-exec`) |
 
-This is not a sandbox: the agent runs as you and can touch anything you can.
+This is not a sandbox: the agent runs as you and can touch anything else you
+can. On macOS, a program that starts its own `sandbox-exec` sandbox cannot do so
+inside this one: pass `--allow-repo-writes`, which drops the protection.
 
 On Ubuntu 23.10 and later, allow NodusFS to create user namespaces, once:
 
 ```sh
-sudo install -m755 ~/.cargo/bin/nodusfs /usr/local/bin/nodusfs
+sudo install -m755 ~/.local/bin/nodusfs /usr/local/bin/nodusfs  # or ~/.cargo/bin/nodusfs
 sudo install -m644 packaging/apparmor.d/nodusfs /etc/apparmor.d/nodusfs
 sudo apparmor_parser -r /etc/apparmor.d/nodusfs
 ```
