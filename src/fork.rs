@@ -77,7 +77,7 @@ pub fn enter_namespace() -> Result<(), FsError> {
         std::fs::write("/proc/self/gid_map", format!("{gid} {gid} 1"))
     };
     map().map_err(|e| {
-        bad(format!("user namespace: {e} (Ubuntu 23.10+: sysctl kernel.apparmor_restrict_unprivileged_userns=0)"))
+        bad(format!("user namespace: {e} (Ubuntu 23.10+: install packaging/apparmor.d/nodusfs, see README)"))
     })
 }
 
@@ -336,6 +336,15 @@ fn record_path(root: &Path, dir: &Path) -> PathBuf {
     root.join("forks").join(crate::chunk::addr_of(dir.as_os_str().as_encoded_bytes()))
 }
 
+/// One view of `layer` in `dir`, outside any namespace: `run` merges it back into a repository itself. Returns the
+/// directories under it.
+pub(crate) fn mount_snapshot(store: &NodusStore, root: &Path, layer: &LayerId, dir: &Path) -> Result<Vec<PathBuf>, FsError> {
+    check_mode(root)?;
+    let lower = tree_for(store, root, layer, None)?;
+    mount_forks(root, layer, "run", 0, &lower, &[dir.to_path_buf()], None)?;
+    Ok(lower)
+}
+
 /// Mount one agent view in each of `dirs` over `lower` (topmost first): the agent works in `<dir>/merged`.
 fn mount_forks(
     root: &Path,
@@ -430,7 +439,7 @@ fn via_fd(f: &std::fs::File) -> PathBuf {
     PathBuf::from(format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(f)))
 }
 
-fn is_opaque(path: &Path) -> bool {
+pub(crate) fn is_opaque(path: &Path) -> bool {
     let Ok(p) = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()) else { return false };
     let mut value = [0u8; 4];
     // SAFETY: both strings are NUL-terminated and `value` is valid for its length.
@@ -603,7 +612,7 @@ fn contents(root: &Path, rel: &str, op: Op) -> Result<Vec<u8>, FsError> {
 }
 
 /// What `rel` is in a stack of read-only directories, topmost first, and the directory that has it.
-fn below<'a>(lower: &'a [PathBuf], rel: &str) -> Option<(&'a Path, std::fs::Metadata)> {
+pub(crate) fn below<'a>(lower: &'a [PathBuf], rel: &str) -> Option<(&'a Path, std::fs::Metadata)> {
     for layer in lower {
         let (mut path, mut opaque) = (layer.clone(), false);
         let mut parts = rel.split('/').peekable();

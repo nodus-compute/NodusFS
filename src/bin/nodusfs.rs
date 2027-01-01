@@ -16,9 +16,9 @@
 //!   nodusfs join --store DIR DIR...                 publish each fork's changes; exit 3 on a conflict (Linux)
 //!   nodusfs drop --store DIR DIR...                 discard forks (Linux)
 //!   nodusfs publish --store DIR                     build layers for joined generations (Linux)
-//!   nodusfs run --store DIR [--from DIR] [--ns NS] -- CMD...
-//!                                                 fork, run CMD in the fork, join what it changed; no root needed (Linux)
-//!   nodusfs export --store DIR [--ns NS] DEST       publish, then write the namespace's tree to DEST (Linux)
+//!   nodusfs run [--repo DIR] [--store DIR] -- CMD...
+//!                                                 run CMD in its own view of the repository around the current
+//!                                                 directory, merge what it changed back (Linux, macOS; no root)
 //!   nodusfs gc --store DIR [--keep-heads 16] [--keep-layers ID,ID...] [--dry-run]
 //!                                                 reclaim layers and chunks no head, recent head or pin uses
 //!   nodusfs pin|unpin --store DIR LAYER             keep a layer (and its chunks) through gc
@@ -139,69 +139,17 @@ fn swarm(cmd: &str, a: &Args) {
     }
 }
 
-/// `run`: one agent from fork to join. The command's own exit status wins; a conflict exits 3. Either way the
-/// changes of a fork that was not joined stay in its directory.
-#[cfg(target_os = "linux")]
+/// `run`: one command in its own view of a repository, merged back when it succeeds.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn run_agent(argv: &[String]) {
-    use nodusfs::fork;
     let split = argv.iter().position(|a| a == "--").unwrap_or_else(|| die("run needs -- CMD..."));
     let (a, cmd) = (parse(&argv[..split], &[]), &argv[split + 1..]);
-    let Some(program) = cmd.first() else { die("run needs -- CMD...") };
-    // Before anything starts a thread.
-    fork::enter_namespace().unwrap_or_else(|e| die(e));
-    let dir = a.req("store");
-    std::fs::create_dir_all(&dir).unwrap_or_else(|e| die(e));
-    let root = std::fs::canonicalize(&dir).unwrap_or_else(|e| die(e));
-    let ns = a.opts.get("ns").cloned().unwrap_or_else(|| "main".to_owned());
-    let open = || nodusfs::store::NodusStore::open(StoreConfig::new(&dir));
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-    let agent = root.join("runs").join(format!("{}-{}", std::process::id(), now.as_nanos()));
-
-    let lock = nodusfs::gc::lock_store_wait(&root).unwrap_or_else(|e| die(e));
-    let seeded = root.join("swarms").join(&ns).join("head").exists();
-    let layer = a.opts.get("from").filter(|_| !seeded).map(|from| {
-        let from = std::fs::canonicalize(from).unwrap_or_else(|e| die(format!("{from}: {e}")));
-        if root.starts_with(&from) {
-            die("the store cannot be inside the --from directory");
-        }
-        let store = open().unwrap_or_else(|e| die(e));
-        posix::seal_tree(&store, &from).unwrap_or_else(|e| die(e))
-    });
-    fork::fork(&root, &open, &ns, layer, None, std::slice::from_ref(&agent)).unwrap_or_else(|e| die(e));
-    // Other agents fork and join while this one works.
-    drop(lock);
-
-    let merged = agent.join("merged");
-    let status = std::process::Command::new(program).args(&cmd[1..]).current_dir(&merged).status();
-    let status = status.unwrap_or_else(|e| die(format!("{program}: {e}")));
-    if !status.success() {
-        eprintln!("nodusfs: {program} failed, nothing joined; its changes are in {}", agent.join("upper").display());
-        std::process::exit(status.code().unwrap_or(1));
+    if cmd.is_empty() || !a.rest.is_empty() || a.opts.keys().any(|k| k != "repo" && k != "store") {
+        die("usage: nodusfs run [--repo DIR] [--store DIR] -- CMD...");
     }
-    let _lock = nodusfs::gc::lock_store_wait(&root).unwrap_or_else(|e| die(e));
-    let out = fork::join(&root, &open, std::slice::from_ref(&agent)).unwrap_or_else(|e| die(e));
-    if let Some((_, paths)) = out.conflicts.first() {
-        eprintln!("nodusfs: conflict in {paths}; this agent's changes are in {}", agent.join("upper").display());
-        std::process::exit(3);
-    }
-    eprintln!("nodusfs: joined {} changes ({} files line-merged)", out.changes, out.merged);
-}
-
-/// `export`: the namespace as an ordinary directory.
-#[cfg(target_os = "linux")]
-fn export(a: &Args) {
-    let dir = a.req("store");
-    let [dest] = &a.rest[..] else { die("usage: nodusfs export --store DIR [--ns NS] DEST") };
-    let store = published(&dir);
-    let ns = a.opts.get("ns").map_or("main", String::as_str);
-    let head = store.swarm_head(ns).unwrap_or_else(|e| die(e));
-    let head = head.unwrap_or_else(|| die(format!("namespace {ns} is empty")));
-    std::fs::create_dir_all(dest).unwrap_or_else(|e| die(e));
-    if std::fs::read_dir(dest).unwrap_or_else(|e| die(e)).next().is_some() {
-        die(format!("{dest} is not empty"));
-    }
-    posix::materialize_layer(&store, &head, std::path::Path::new(dest), &MaterializeOptions::default())
-        .unwrap_or_else(|e| die(e));
+    let path = |k: &str| a.opts.get(k).map(PathBuf::from);
+    let code = nodusfs::run::run(path("repo"), path("store"), cmd).unwrap_or_else(|e| die(e));
+    std::process::exit(code);
 }
 
 fn owner(a: &Args) -> Option<(u32, u32)> {
@@ -331,10 +279,8 @@ fn main() {
         }
         #[cfg(target_os = "linux")]
         "fork" | "join" | "drop" | "publish" => swarm(cmd, &a),
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         "run" => run_agent(&argv[1..]),
-        #[cfg(target_os = "linux")]
-        "export" => export(&a),
         "pack-seal" => run_pack_seal(&a),
         "pack-wake" => run_pack_wake(&a),
         "pack-serve" => run_pack_serve(&a),

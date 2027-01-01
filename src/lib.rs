@@ -12,6 +12,8 @@
 pub use store::{NodusStore, open_session_on};
 pub use gc_floating::{GcCandidate, GcMarker, GcMode, GcReport};
 
+#[cfg(unix)]
+pub mod apply;
 pub mod chunk;
 #[cfg(target_os = "linux")]
 pub mod fork;
@@ -25,6 +27,8 @@ pub mod net;
 pub mod pack;
 pub mod pack_net;
 pub mod posix;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod run;
 pub mod segments;
 pub mod session;
 pub mod store;

@@ -37,9 +37,11 @@ path = "src/bin/nodusfs-eval/main.rs"
 # The Linux FUSE mount (`nodusfs mount`): a read-write COW view of a layer.
 mount = ["dep:fuser"]
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 fuser = { version = "0.23", optional = true, default-features = false }
-libc = "0.2"
 
 [[bin]]
 name = "nodusfs-gc"

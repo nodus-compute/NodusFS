@@ -1,0 +1,376 @@
+// Copyright (c) 2026 Pranav Varshney and NodusFS contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! `nodusfs run`: one command in its own view of a repository, its changes merged back when it succeeds.
+//!
+//! On Linux the view is an overlayfs over a snapshot kept in the store, mounted at the repository's own path for the
+//! command and its children, so that absolute paths into the repository stay inside the view. No root needed. On
+//! macOS the view is an APFS clone in the store; the command starts there, and absolute paths are not redirected.
+
+use crate::apply::{self, Base};
+use crate::FsError;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+fn bad(msg: impl Into<String>) -> FsError {
+    FsError::BadLayer(msg.into())
+}
+
+/// Run `cmd` for `repo` (default: the git repository around the current directory), keeping working state in `store`
+/// (default: one per repository, under `~/.local/state/nodusfs`). Returns the exit status to pass on: the command's
+/// own if it failed, 3 if its changes could not be merged.
+pub fn run(repo: Option<PathBuf>, store: Option<PathBuf>, cmd: &[String]) -> Result<i32, FsError> {
+    // First, while the process still has one thread.
+    #[cfg(target_os = "linux")]
+    crate::fork::enter_namespace()?;
+    let cwd = std::env::current_dir()?.canonicalize()?;
+    let repo = match repo {
+        Some(repo) => repo.canonicalize().map_err(|e| bad(format!("{}: {e}", repo.display())))?,
+        None => cwd
+            .ancestors()
+            .find(|d| d.join(".git").exists())
+            .map(Path::to_path_buf)
+            .ok_or_else(|| bad("not in a git repository: pass --repo DIR"))?,
+    };
+    let inside = cwd.strip_prefix(&repo).unwrap_or(Path::new("")).to_path_buf();
+    let store = match store {
+        Some(store) => store,
+        None => default_store(&repo)?,
+    };
+    std::fs::create_dir_all(&store)?;
+    let store = store.canonicalize()?;
+    if store.starts_with(&repo) {
+        return Err(bad("the store cannot be inside the repository"));
+    }
+    if repo.join(".git").is_file() {
+        eprintln!("nodusfs: warning: {} is a linked worktree, so git commands there act on the real repository", repo.display());
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    let id = format!("{}-{}", now.as_secs(), std::process::id());
+
+    // Other agents start and merge while this one works; the lock keeps either from seeing the other half done.
+    let lock = crate::gc::lock_store_wait(&store)?;
+    let head = git_head(&repo);
+    let view = View::new(&repo, &store, &store.join("runs").join(&id))?;
+    drop(lock);
+
+    let status = view.command(cmd, &repo, &inside)?;
+
+    let _lock = crate::gc::lock_store_wait(&store)?;
+    let mut paths = view.changes()?;
+    drop_ignored(&repo, view.root(), &mut paths)?;
+    keep_commits(&repo, view.root(), head.as_deref(), &id);
+    let code = match status.code() {
+        Some(0) => match apply::apply(&view, view.root(), &paths, &repo)? {
+            Ok(done) => {
+                eprintln!("nodusfs: {} paths changed in {} ({} line-merged)", done.changes, repo.display(), done.merged);
+                0
+            }
+            Err(conflicts) => {
+                eprintln!("nodusfs: conflict, nothing merged: {}", conflicts.join(", "));
+                save(&view, &paths, &store.join("saved").join(&id))?;
+                3
+            }
+        },
+        code => {
+            eprintln!("nodusfs: the command failed, nothing merged");
+            save(&view, &paths, &store.join("saved").join(&id))?;
+            code.unwrap_or(1)
+        }
+    };
+    view.discard()?;
+    Ok(code)
+}
+
+fn default_store(repo: &Path) -> Result<PathBuf, FsError> {
+    let state = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".local/state")))
+        .ok_or_else(|| bad("HOME is not set: pass --store DIR"))?;
+    let hash = crate::chunk::addr_of(repo.as_os_str().as_encoded_bytes());
+    Ok(state.join("nodusfs").join(&hash[..16]))
+}
+
+/// Copy what the view changed to `to`, so that work which was not merged is not lost.
+fn save(view: &View, paths: &BTreeSet<String>, to: &Path) -> Result<(), FsError> {
+    let mut removed = String::new();
+    for p in paths {
+        let Some(from) = apply::find(view.root(), p) else {
+            removed.push_str(p);
+            removed.push('\n');
+            continue;
+        };
+        let dest = to.join("files").join(p);
+        let m = std::fs::symlink_metadata(&from)?;
+        std::fs::create_dir_all(dest.parent().unwrap_or(to))?;
+        if m.is_dir() {
+            std::fs::create_dir_all(&dest)?;
+        } else if m.is_file() {
+            std::fs::copy(&from, &dest)?;
+        } else if m.file_type().is_symlink() {
+            std::os::unix::fs::symlink(std::fs::read_link(&from)?, &dest)?;
+        }
+    }
+    if !paths.is_empty() {
+        std::fs::create_dir_all(to)?;
+        std::fs::write(to.join("removed"), removed)?;
+        eprintln!("nodusfs: this agent's changes are in {}", to.display());
+    }
+    Ok(())
+}
+
+fn git(dir: &Path, args: &[&str]) -> Command {
+    let mut c = Command::new("git");
+    c.arg("-C").arg(dir).args(args);
+    c
+}
+
+fn git_head(dir: &Path) -> Option<String> {
+    let out = git(dir, &["rev-parse", "--verify", "-q", "HEAD"]).stderr(Stdio::null()).output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+/// Commits the agent made would go with its view: fetch them into a branch of the repository.
+fn keep_commits(repo: &Path, view: &Path, before: Option<&str>, id: &str) {
+    if !repo.join(".git").is_dir() {
+        return;
+    }
+    let after = git_head(view);
+    if after.is_none() || after.as_deref() == before {
+        return;
+    }
+    let branch = format!("nodusfs/{id}");
+    let fetched = git(repo, &["fetch", "-q", "--no-tags"]).arg(view).arg(format!("+HEAD:refs/heads/{branch}")).status();
+    if fetched.is_ok_and(|s| s.success()) {
+        eprintln!("nodusfs: the agent's commits are on branch {branch}");
+    } else {
+        eprintln!("nodusfs: warning: could not keep the agent's commits");
+    }
+}
+
+/// Leave out what git ignores and does not track, as the agent's `.gitignore` has it: build outputs and installed
+/// packages belong to the view that made them.
+fn drop_ignored(repo: &Path, view: &Path, paths: &mut BTreeSet<String>) -> Result<(), FsError> {
+    if !repo.join(".git").exists() || paths.is_empty() {
+        return Ok(());
+    }
+    let mut input = Vec::new();
+    for p in paths.iter() {
+        input.extend_from_slice(p.as_bytes());
+        // A trailing slash lets `build/` match a directory that is not there any more.
+        let dir = [apply::find(view, p), apply::find(repo, p)].iter().flatten().any(|f| f.is_dir() && !f.is_symlink());
+        if dir {
+            input.push(b'/');
+        }
+        input.push(0);
+    }
+    let mut child = git(view, &["check-ignore", "--no-index", "--stdin", "-z"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut stdin = child.stdin.take().ok_or_else(|| bad("git check-ignore: no stdin"))?;
+    let writer = std::thread::spawn(move || std::io::Write::write_all(&mut stdin, &input));
+    let out = child.wait_with_output()?;
+    writer.join().map_err(|_| bad("git check-ignore: writer failed"))??;
+    // 1: nothing is ignored.
+    if !matches!(out.status.code(), Some(0 | 1)) {
+        return Err(bad("git check-ignore failed in the agent's view"));
+    }
+    let mut tracked = BTreeSet::new();
+    for dir in [repo, view] {
+        let listed = git(dir, &["ls-files", "-z"]).output()?;
+        tracked.extend(listed.stdout.split(|&b| b == 0).map(|p| String::from_utf8_lossy(p).into_owned()));
+    }
+    for ignored in out.stdout.split(|&b| b == 0).filter(|p| !p.is_empty()) {
+        let text = String::from_utf8_lossy(ignored);
+        let p = text.trim_end_matches('/');
+        if !tracked.contains(p) {
+            paths.remove(p);
+        }
+    }
+    Ok(())
+}
+
+/// Wait for the command. Ctrl-C goes to it too: it decides what that means, and this process stays to clean up.
+fn wait(mut command: Command, program: &str) -> Result<std::process::ExitStatus, FsError> {
+    let mut child = command.spawn().map_err(|e| bad(format!("{program}: {e}")))?;
+    // SAFETY: setting a signal to be ignored touches no memory of ours.
+    unsafe {
+        libc::signal(libc::SIGINT, libc::SIG_IGN);
+        libc::signal(libc::SIGQUIT, libc::SIG_IGN);
+    }
+    Ok(child.wait()?)
+}
+
+#[cfg(target_os = "linux")]
+struct View {
+    store: PathBuf,
+    dir: PathBuf,
+    merged: PathBuf,
+    /// The read-only directories under the view, topmost first.
+    lower: Vec<PathBuf>,
+}
+
+#[cfg(target_os = "linux")]
+impl View {
+    fn new(repo: &Path, store: &Path, dir: &Path) -> Result<View, FsError> {
+        let open = crate::store::NodusStore::open(crate::StoreConfig::new(store))?;
+        let layer = crate::posix::seal_tree(&open, repo)?;
+        let lower = crate::fork::mount_snapshot(&open, store, &layer, dir)?;
+        let dir = dir.canonicalize()?;
+        Ok(View { store: store.to_path_buf(), merged: dir.join("merged"), dir, lower })
+    }
+
+    fn root(&self) -> &Path {
+        &self.merged
+    }
+
+    fn command(&self, cmd: &[String], repo: &Path, inside: &Path) -> Result<std::process::ExitStatus, FsError> {
+        let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_encoded_bytes()).map_err(|_| bad("NUL in a path"));
+        let (from, to, cwd) = (c(&self.merged)?, c(repo)?, c(&repo.join(inside))?);
+        let mut command = Command::new(&cmd[0]);
+        command.args(&cmd[1..]).env("PWD", repo.join(inside));
+        let bind = move || {
+            let none = std::ptr::null();
+            // SAFETY: every pointer is null or a NUL-terminated string owned by this closure. The calls are safe
+            // between fork and exec.
+            let failed = unsafe {
+                libc::unshare(libc::CLONE_NEWNS) != 0
+                    || libc::mount(none, c"/".as_ptr(), none, libc::MS_REC | libc::MS_PRIVATE, std::ptr::null()) != 0
+                    || libc::mount(from.as_ptr(), to.as_ptr(), none, libc::MS_BIND, std::ptr::null()) != 0
+                    || libc::chdir(cwd.as_ptr()) != 0
+            };
+            if failed {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        };
+        // SAFETY: see above.
+        unsafe { std::os::unix::process::CommandExt::pre_exec(&mut command, bind) };
+        wait(command, &cmd[0])
+    }
+
+    /// Only what the upper directory names can differ, so the cost follows what the agent did.
+    fn changes(&self) -> Result<BTreeSet<String>, FsError> {
+        let mut out = BTreeSet::new();
+        let mut stack = vec![String::new()];
+        while let Some(dir) = stack.pop() {
+            for name in apply::names(&self.dir.join("upper").join(&dir))? {
+                let p = if dir.is_empty() { name } else { format!("{dir}/{name}") };
+                let upper = self.dir.join("upper").join(&p);
+                let merged_over = upper.is_dir() && !upper.is_symlink() && !crate::fork::is_opaque(&upper);
+                if merged_over && self.get(&p).is_some_and(|b| b.is_dir() && !b.is_symlink()) {
+                    stack.push(p);
+                } else {
+                    apply::compare(self, &self.merged, &p, &|_| false, &mut out)?;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn discard(self) -> Result<(), FsError> {
+        crate::fork::discard(&self.store, std::slice::from_ref(&self.dir))
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Base for View {
+    fn get(&self, p: &str) -> Option<PathBuf> {
+        if p.is_empty() {
+            return self.lower.first().cloned();
+        }
+        crate::fork::below(&self.lower, p).map(|(layer, _)| layer.join(p))
+    }
+
+    fn names(&self, p: &str) -> Result<BTreeSet<String>, FsError> {
+        let mut out = BTreeSet::new();
+        for layer in &self.lower {
+            if let Some(dir) = apply::find(layer, p).filter(|d| d.is_dir() && !d.is_symlink()) {
+                out.extend(apply::names(&dir)?);
+            }
+        }
+        out.retain(|name| self.get(&if p.is_empty() { name.clone() } else { format!("{p}/{name}") }).is_some());
+        Ok(out)
+    }
+}
+
+/// A file as it was when cloned. Any later change moves the change time, which nothing can set back.
+#[cfg(target_os = "macos")]
+fn stamp(path: &Path) -> Option<[i64; 6]> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::symlink_metadata(path).ok()?;
+    Some([m.ino() as i64, m.size() as i64, m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec()])
+}
+
+#[cfg(target_os = "macos")]
+struct View {
+    dir: PathBuf,
+    base: PathBuf,
+    merged: PathBuf,
+    stamps: std::collections::HashMap<String, [i64; 6]>,
+}
+
+#[cfg(target_os = "macos")]
+impl View {
+    fn new(repo: &Path, _store: &Path, dir: &Path) -> Result<View, FsError> {
+        std::fs::create_dir_all(dir)?;
+        let (base, merged) = (dir.join("base"), dir.join("merged"));
+        // `-c` clones (APFS) where it can, so this costs the number of files, not their size.
+        for (from, to) in [(repo, &base), (base.as_path(), &merged)] {
+            if !Command::new("/bin/cp").arg("-cRp").arg(from).arg(to).status()?.success() {
+                return Err(bad(format!("could not clone {}", from.display())));
+            }
+        }
+        let mut stamps = std::collections::HashMap::new();
+        let mut stack = vec![String::new()];
+        while let Some(d) = stack.pop() {
+            for name in apply::names(&merged.join(&d))? {
+                let p = if d.is_empty() { name } else { format!("{d}/{name}") };
+                let path = merged.join(&p);
+                if path.is_dir() && !path.is_symlink() {
+                    stack.push(p);
+                } else if let Some(s) = stamp(&path) {
+                    stamps.insert(p, s);
+                }
+            }
+        }
+        Ok(View { dir: dir.to_path_buf(), base, merged, stamps })
+    }
+
+    fn root(&self) -> &Path {
+        &self.merged
+    }
+
+    fn command(&self, cmd: &[String], _repo: &Path, inside: &Path) -> Result<std::process::ExitStatus, FsError> {
+        let cwd = self.merged.join(inside);
+        let mut command = Command::new(&cmd[0]);
+        command.args(&cmd[1..]).current_dir(&cwd).env("PWD", &cwd);
+        wait(command, &cmd[0])
+    }
+
+    fn changes(&self) -> Result<BTreeSet<String>, FsError> {
+        let mut out = BTreeSet::new();
+        let untouched = |p: &str| self.stamps.get(p).is_some_and(|s| stamp(&self.merged.join(p)).as_ref() == Some(s));
+        apply::compare(self, &self.merged, "", &untouched, &mut out)?;
+        Ok(out)
+    }
+
+    fn discard(self) -> Result<(), FsError> {
+        Ok(std::fs::remove_dir_all(&self.dir)?)
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Base for View {
+    fn get(&self, p: &str) -> Option<PathBuf> {
+        apply::find(&self.base, p)
+    }
+
+    fn names(&self, p: &str) -> Result<BTreeSet<String>, FsError> {
+        apply::names(&self.base.join(p))
+    }
+}

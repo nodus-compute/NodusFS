@@ -1,51 +1,96 @@
 #!/usr/bin/env bash
-# `nodusfs run` as an ordinary user: fork, run a command, join. Must not be root.
+# `nodusfs run`: agents in their own views of one repository, merged back. Linux (as root or not) and macOS.
 set -euo pipefail
-bin=$(realpath "$1")
-[ "$(id -u)" != 0 ] || { echo "run this as an ordinary user"; exit 1; }
-t=$(mktemp -d)
+bin=$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")
+t=$(cd "$(mktemp -d)" && pwd -P)
 trap 'rm -rf "$t" 2>/dev/null || { chmod -R u+rwx "$t"; rm -rf "$t"; }' EXIT
-cd "$t"
-mkdir -p repo/src repo/old
-seq 1 20 > repo/src/lines
-echo x > repo/old/f
-git -C repo init -q
-git -C repo add -A
-git -C repo -c user.name=t -c user.email=t@example.invalid commit -qm base
-run() { "$bin" run --store store --from repo -- "$@"; }
+export XDG_STATE_HOME="$t/state"
+fail() { echo "FAIL: $*"; exit 1; }
+g() { git -c user.name=t -c user.email=t@example.invalid "$@"; }
 
-# The agent is the same user, not root, and git works in its view.
-[ "$(run id -u)" = "$(id -u)" ]
+mkdir -p "$t/repo/src" "$t/repo/old" "$t/repo/swap"
+cd "$t/repo"
+seq 1 20 > src/lines
+echo x > old/f
+echo y > swap/inner
+echo '#!/bin/sh' > tool
+printf 'build/\n*.log\n' > .gitignore
+git init -q
+git add -A
+g commit -qm base
+run() { "$bin" run -- "$@"; }
+edit() { perl -pi -e "$1" "$2"; }
+export -f g edit
+
+# The same user, git works, and a run from a subdirectory starts in it.
+[ "$(run id -u)" = "$(id -u)" ] || fail "uid"
 run git status --porcelain
+(cd src && run bash -c '[ -f lines ]') || fail "subdirectory"
 
-# Two agents at once, different lines of one file; both also refresh the git index, which is not merged.
-run sh -c 'sleep 2; sed -i s/^2$/two/ src/lines; git add -A' &
+# Two agents at once, on different lines of one file; one also reshapes directories, a mode and a link.
+run bash -c 'sleep 2; edit "s/^2$/two/" src/lines' &
 first=$!
-run sh -c 'sed -i s/^18$/eighteen/ src/lines; rm -rf old; mkdir old; echo y > old/g; git add -A; sleep 4'
+run bash -c '
+    edit "s/^18$/eighteen/" src/lines
+    rm -rf old && mkdir old && echo z > old/g
+    rm -rf swap && echo now-a-file > swap
+    chmod +x tool && ln -s src/lines link && mkdir empty
+    mkdir build && echo junk > build/out && echo noise > run.log
+    sleep 4'
 wait $first
+seq 1 20 | sed 's/^2$/two/; s/^18$/eighteen/' | diff - src/lines || fail "line merge"
+[ "$(cat old/g)" = z ] && [ ! -e old/f ] || fail "replaced directory"
+[ "$(cat swap)" = now-a-file ] || fail "directory to file"
+[ -x tool ] && [ "$(readlink link)" = src/lines ] && [ -d empty ] || fail "mode, link, empty directory"
+[ ! -e build ] && [ ! -e run.log ] || fail "ignored files came back"
+git add -A && g commit -qm two-agents
 
-# The same line: the later agent is told, and keeps its work.
-run sh -c 'sleep 2; sed -i s/^5$/five/ src/lines' &
+# The same line: the later agent is told, and its work is saved.
+run bash -c 'sleep 2; edit "s/^5$/five/" src/lines' &
 first=$!
 status=0
-run sh -c 'sleep 1; sed -i s/^5$/FIVE/ src/lines; sleep 3' 2>log || status=$?
+run bash -c 'sleep 1; edit "s/^5$/FIVE/" src/lines; sleep 3' 2>"$t/log" || status=$?
 wait $first || status=$?
-[ "$status" = 3 ] || { cat log; echo "expected a conflict, got $status"; exit 1; }
+[ "$status" = 3 ] || { cat "$t/log"; fail "expected a conflict, got $status"; }
+saved=$(sed -n 's/^nodusfs: this agent.s changes are in //p' "$t/log")
+grep -qx -e five -e FIVE "$saved/files/src/lines" || fail "saved work"
+git checkout -q .
+
+# The user edits while an agent works: other lines merge, the same line is the user's.
+repo=$(pwd)
+run bash -c 'sleep 3; edit "s/^7$/seven/" src/lines' &
+first=$!
+sleep 1.5
+edit 's/^12$/twelve/' "$repo/src/lines"
+wait $first || fail "user edit elsewhere"
+grep -qx seven src/lines && grep -qx twelve src/lines || fail "merge with user edit"
+run bash -c 'sleep 3; edit "s/^9$/nine/" src/lines' &
+first=$!
+sleep 1.5
+edit 's/^9$/NINE/' "$repo/src/lines"
+status=0
+wait $first || status=$?
+[ "$status" = 3 ] && grep -qx NINE src/lines || fail "user edit must win"
+git checkout -q .
 
 # A failing command merges nothing and passes its status on.
 status=0
-run sh -c 'echo bad > src/lines; exit 7' || status=$?
-[ "$status" = 7 ]
+run bash -c 'echo bad > src/lines; exit 7' || status=$?
+[ "$status" = 7 ] && git diff --quiet || fail "failed command"
 
-"$bin" export --store store out
-seq 1 20 | sed 's/^2$/two/; s/^18$/eighteen/' > want
-grep -vx -e five -e 5 -e FIVE want > want.rest
-grep -vx -e five -e 5 -e FIVE out/src/lines | diff want.rest -
-grep -qx -e five -e FIVE out/src/lines
-[ "$(cat out/old/g)" = y ] && [ ! -e out/old/f ]
-git -C out status --porcelain
-# A store belongs to the kind of user that made it.
-if sudo -n true 2>/dev/null; then
-    if sudo "$bin" fork --store store --ns main as-root; then echo "root must be refused"; exit 1; fi
+# What an agent commits is kept on a branch; its changes arrive uncommitted.
+run bash -c 'echo c > committed && git add committed && g commit -qm agent-work'
+branch=$(git branch --list 'nodusfs/*' --format='%(refname:short)' | tail -1)
+[ "$(git log -1 --format=%s "$branch")" = agent-work ] || fail "agent commit"
+[ "$(cat committed)" = c ] && [ "$(git log -1 --format=%s)" = two-agents ] || fail "commit leaked"
+
+# Linux: the repository's own path is the agent's view, so absolute paths stay inside it.
+if [ "$(uname)" = Linux ]; then
+    run bash -c "[ \"\$PWD\" = '$repo' ] && echo a > '$repo/absolute' && sleep 3" &
+    first=$!
+    sleep 1.5
+    [ ! -e absolute ] || fail "written to the real repository while running"
+    wait $first
+    [ "$(cat absolute)" = a ] || fail "absolute write lost"
 fi
 echo "swarm run: ok"
