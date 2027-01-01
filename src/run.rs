@@ -301,6 +301,23 @@ impl Base for View {
     }
 }
 
+/// A copy-on-write copy of a directory. One `clonefile` call clones the whole tree, far faster than file by file.
+#[cfg(target_os = "macos")]
+fn clone_tree(from: &Path, to: &Path) -> Result<(), FsError> {
+    let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_encoded_bytes()).map_err(|_| bad("NUL in a path"));
+    let (a, b) = (c(from)?, c(to)?);
+    // SAFETY: both are NUL-terminated strings that outlive the call.
+    if unsafe { libc::clonefile(a.as_ptr(), b.as_ptr(), 0) } == 0 {
+        return Ok(());
+    }
+    // Another volume, or not APFS.
+    if Command::new("/bin/cp").arg("-Rp").arg(from).arg(to).status()?.success() {
+        Ok(())
+    } else {
+        Err(bad(format!("could not copy {}", from.display())))
+    }
+}
+
 /// A file as it was when cloned. Any later change moves the change time, which nothing can set back.
 #[cfg(target_os = "macos")]
 fn stamp(path: &Path) -> Option<[i64; 6]> {
@@ -322,12 +339,8 @@ impl View {
     fn new(repo: &Path, _store: &Path, dir: &Path) -> Result<View, FsError> {
         std::fs::create_dir_all(dir)?;
         let (base, merged) = (dir.join("base"), dir.join("merged"));
-        // `-c` clones (APFS) where it can, so this costs the number of files, not their size.
-        for (from, to) in [(repo, &base), (base.as_path(), &merged)] {
-            if !Command::new("/bin/cp").arg("-cRp").arg(from).arg(to).status()?.success() {
-                return Err(bad(format!("could not clone {}", from.display())));
-            }
-        }
+        clone_tree(repo, &base)?;
+        clone_tree(&base, &merged)?;
         let mut stamps = std::collections::HashMap::new();
         let mut stack = vec![String::new()];
         while let Some(d) = stack.pop() {
@@ -362,8 +375,16 @@ impl View {
         Ok(out)
     }
 
+    /// Deleting a large tree takes seconds on APFS: move it aside and let it happen after we have returned.
     fn discard(self) -> Result<(), FsError> {
-        Ok(std::fs::remove_dir_all(&self.dir)?)
+        let mut gone = self.dir.clone().into_os_string();
+        gone.push(".deleting");
+        std::fs::rename(&self.dir, &gone)?;
+        let mut rm = Command::new("/bin/rm");
+        rm.arg("-rf").arg(&gone).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        std::os::unix::process::CommandExt::process_group(&mut rm, 0);
+        rm.spawn()?;
+        Ok(())
     }
 }
 

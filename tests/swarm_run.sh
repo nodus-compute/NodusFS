@@ -3,7 +3,7 @@
 set -euo pipefail
 bin=$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")
 t=$(cd "$(mktemp -d)" && pwd -P)
-trap 'rm -rf "$t" 2>/dev/null || { chmod -R u+rwx "$t"; rm -rf "$t"; }' EXIT
+trap 'rm -rf "$t" 2>/dev/null || { chmod -R u+rwx "$t"; rm -rf "$t" || true; }' EXIT
 export XDG_STATE_HOME="$t/state"
 fail() { echo "FAIL: $*"; exit 1; }
 g() { git -c user.name=t -c user.email=t@example.invalid "$@"; }

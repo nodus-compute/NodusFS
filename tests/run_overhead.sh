@@ -3,7 +3,7 @@
 set -euo pipefail
 bin=$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")
 t=$(cd "$(mktemp -d)" && pwd -P)
-trap 'rm -rf "$t"' EXIT
+trap 'rm -rf "$t" 2>/dev/null || true' EXIT
 export XDG_STATE_HOME="$t/state"
 now() { python3 -c 'import time; print(time.time())'; }
 timed() {
