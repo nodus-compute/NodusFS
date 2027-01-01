@@ -88,7 +88,7 @@ run bash -c 'echo bad > src/lines; exit 7' || status=$?
 echo r > Name && git add -A && g commit -qm name
 run mv Name name
 [ "$(ls | grep -ix name)" = name ] && [ "$(cat name)" = r ] || fail "case-only rename"
-git add -A && g commit -qm renamed
+git add -A && { git diff --cached --quiet || g commit -qm renamed; }
 
 # A FIFO is not copied back, and does not stop the rest.
 run bash -c 'mkfifo pipe && echo a > beside'
@@ -100,17 +100,29 @@ run bash -c 'rm -rf build && echo x > build'
 [ -f build ] && [ "$(cat build)" = x ] || fail "ignored directory with a tracked file"
 git add -A && g commit -qm replaced
 
-# A write that fails partway leaves the repository as it was, and the agent's work in place.
+# A read-only directory is respected.
 mkdir locked && echo l > locked/f && git add -A && g commit -qm locked
+status=0
+run bash -c 'echo beside-locked > committed-first && chmod u+w locked && echo changed > locked/f && sleep 1' &
+first=$!
+sleep 0.5
 chmod 555 locked
-if [ "$(id -u)" != 0 ]; then
-    status=0
-    run bash -c 'echo changed > committed-first && echo changed > locked/f && chmod u+w locked' 2>"$t/log" || status=$?
-    [ "$status" = 1 ] && [ ! -e committed-first ] && [ "$(cat locked/f)" = l ] || { cat "$t/log"; fail "rollback"; }
-    grep -q 'nothing was discarded' "$t/log" || fail "view not kept"
-fi
+wait $first || status=$?
+[ "$status" = 3 ] && [ ! -e committed-first ] && [ "$(cat locked/f)" = l ] || fail "read-only directory"
 chmod 755 locked
-git add -A && { git diff --cached --quiet || g commit -qm after; }
+
+# A write that fails partway leaves the repository as it was, and the agent's work in place. A directory sits where
+# the second file would be staged.
+mkdir z && echo old > z/f && git add -A && g commit -qm z
+"$bin" run -- bash -c 'echo new > a-first && echo new > z/f && sleep 3' 2>"$t/log" &
+pid=$!
+sleep 1.5
+mkdir "z/.nodusfs-tmp-$pid"
+status=0
+wait $pid || status=$?
+[ "$status" = 1 ] && [ ! -e a-first ] && [ "$(cat z/f)" = old ] || { cat "$t/log"; fail "rollback"; }
+grep -q 'nothing was discarded' "$t/log" || fail "view not kept"
+rmdir "z/.nodusfs-tmp-$pid"
 
 # Commits on a side branch are kept too.
 run bash -c 'git checkout -qb side && echo s > side-file && git add side-file && g commit -qm on-side && git checkout -q -'

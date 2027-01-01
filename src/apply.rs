@@ -340,6 +340,14 @@ pub fn apply(
             conflicts.push(p.clone());
         }
     }
+    // Asked for, not left to the kernel: in its user namespace this process may write where the user may not.
+    for (p, _, _) in &plan {
+        let to = repo.join(p);
+        let dir = to.ancestors().skip(1).find_map(|a| std::fs::symlink_metadata(a).ok());
+        if dir.is_some_and(|m| m.permissions().mode() & 0o222 == 0) {
+            conflicts.push(format!("{p} (its directory is read-only)"));
+        }
+    }
     if !conflicts.is_empty() {
         return Ok(Err(conflicts));
     }
