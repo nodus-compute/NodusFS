@@ -157,17 +157,49 @@ fn drop_ignored(repo: &Path, view: &Path, paths: &mut BTreeSet<String>) -> Resul
     if !repo.join(".git").exists() || paths.is_empty() {
         return Ok(());
     }
-    let mut input = Vec::new();
+    // Git cannot be asked about a path behind a symlink, so each is asked about where it really is: what the view
+    // has, in the view; what it took away or turned from a directory into something else, in the repository.
+    let (mut there, mut gone) = (Vec::new(), Vec::new());
     for p in paths.iter() {
+        let (new, old) = (apply::find(view, p), apply::find(repo, p));
+        let is_dir = |f: &Option<PathBuf>| f.as_ref().is_some_and(|f| f.is_dir() && !f.is_symlink());
+        if new.is_some() {
+            there.push((p.as_str(), is_dir(&new)));
+        }
+        if old.is_some() && (new.is_none() || (is_dir(&old) && !is_dir(&new))) {
+            gone.push((p.as_str(), is_dir(&old)));
+        }
+    }
+    let mut ignored = ignored_in(view, &there)?;
+    ignored.extend(ignored_in(repo, &gone)?);
+    let mut tracked = BTreeSet::new();
+    for dir in [repo, view] {
+        let listed = git(dir, &["ls-files", "-z"]).output()?;
+        tracked.extend(listed.stdout.split(|&b| b == 0).map(|p| String::from_utf8_lossy(p).into_owned()));
+    }
+    for p in ignored {
+        if !tracked.contains(&p) {
+            paths.remove(&p);
+        }
+    }
+    Ok(())
+}
+
+/// Which of `paths`, each with whether it is a directory, the ignore rules in `dir` name.
+fn ignored_in(dir: &Path, paths: &[(&str, bool)]) -> Result<Vec<String>, FsError> {
+    let mut input = Vec::new();
+    for (p, is_dir) in paths {
         input.extend_from_slice(p.as_bytes());
-        // A trailing slash lets `build/` match a directory that is not there any more.
-        let dir = [apply::find(view, p), apply::find(repo, p)].iter().flatten().any(|f| f.is_dir() && !f.is_symlink());
-        if dir {
+        // A trailing slash lets `build/` match.
+        if *is_dir {
             input.push(b'/');
         }
         input.push(0);
     }
-    let mut child = git(view, &["check-ignore", "--no-index", "--stdin", "-z"])
+    if input.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut child = git(dir, &["check-ignore", "--no-index", "--stdin", "-z"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
@@ -177,21 +209,10 @@ fn drop_ignored(repo: &Path, view: &Path, paths: &mut BTreeSet<String>) -> Resul
     writer.join().map_err(|_| bad("git check-ignore: writer failed"))??;
     // 1: nothing is ignored.
     if !matches!(out.status.code(), Some(0 | 1)) {
-        return Err(bad("git check-ignore failed in the agent's view"));
+        return Err(bad(format!("git check-ignore failed in {}", dir.display())));
     }
-    let mut tracked = BTreeSet::new();
-    for dir in [repo, view] {
-        let listed = git(dir, &["ls-files", "-z"]).output()?;
-        tracked.extend(listed.stdout.split(|&b| b == 0).map(|p| String::from_utf8_lossy(p).into_owned()));
-    }
-    for ignored in out.stdout.split(|&b| b == 0).filter(|p| !p.is_empty()) {
-        let text = String::from_utf8_lossy(ignored);
-        let p = text.trim_end_matches('/');
-        if !tracked.contains(p) {
-            paths.remove(p);
-        }
-    }
-    Ok(())
+    let names = out.stdout.split(|&b| b == 0).filter(|p| !p.is_empty());
+    Ok(names.map(|p| String::from_utf8_lossy(p).trim_end_matches('/').to_owned()).collect())
 }
 
 /// Wait for the command. Ctrl-C goes to it too: it decides what that means, and this process stays to clean up.
