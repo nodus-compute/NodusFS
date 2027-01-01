@@ -628,7 +628,8 @@ fn clone_tree(from: &Path, to: &Path) -> Result<(), FsError> {
     let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_encoded_bytes()).map_err(|_| bad("NUL in a path"));
     let (a, b) = (c(from)?, c(to)?);
     // SAFETY: both are NUL-terminated strings that outlive the call.
-    if unsafe { libc::clonefile(a.as_ptr(), b.as_ptr(), 0) } == 0 {
+    // 1 is CLONE_NOFOLLOW: a symlink is cloned as itself.
+    if unsafe { libc::clonefile(a.as_ptr(), b.as_ptr(), 1) } == 0 {
         return Ok(());
     }
     // Another volume, or not APFS.
@@ -671,19 +672,33 @@ impl View {
     fn new(repo: &Path, _store: &Path, dir: &Path) -> Result<View, FsError> {
         std::fs::create_dir_all(dir)?;
         let (base, merged) = (dir.join("base"), dir.join("merged"));
-        clone_tree(repo, &base)?;
-        clone_tree(&base, &merged)?;
+        clone_tree(repo, &merged)?;
+        // The base is only ever compared with, and `.git` never is: leaving it out saves cloning it twice.
+        std::fs::create_dir(&base)?;
+        for entry in std::fs::read_dir(&merged)? {
+            let name = entry?.file_name();
+            if name != ".git" {
+                clone_tree(&merged.join(&name), &base.join(&name))?;
+            }
+        }
         let mut stamps = std::collections::HashMap::new();
         let mut stack = vec![String::new()];
         while let Some(d) = stack.pop() {
-            for name in apply::names(&merged.join(&d))? {
+            for entry in std::fs::read_dir(merged.join(&d))? {
+                let entry = entry?;
+                // A name that is not UTF-8 is warned about when the trees are compared.
+                let Ok(name) = entry.file_name().into_string() else { continue };
+                if d.is_empty() && name == ".git" {
+                    continue;
+                }
                 let p = if d.is_empty() { name } else { format!("{d}/{name}") };
-                let path = merged.join(&p);
-                if path.is_dir() && !path.is_symlink() {
+                // The directory listing says what each entry is: one `stat` a file is all this costs.
+                let kind = entry.file_type()?;
+                if kind.is_dir() {
                     stack.push(p);
-                } else if let Some(s) = stamp(&path) {
-                    if std::fs::read_link(&path).is_ok_and(|to| to.starts_with(repo)) {
-                        eprintln!("nodusfs: warning: {p} links to an absolute path: writing through it changes the real file");
+                } else if let Some(s) = stamp(&entry.path()) {
+                    if kind.is_symlink() && std::fs::read_link(entry.path()).is_ok_and(|to| to.starts_with(repo)) {
+                        eprintln!("nodusfs: warning: {p} links to an absolute path into the real repository, not the agent's copy");
                     }
                     stamps.insert(p, s);
                 }
