@@ -5,7 +5,7 @@
 //!
 //! On Linux the view is an overlayfs over a snapshot kept in the store, mounted at the repository's own path for the
 //! command and its children, so that absolute paths into the repository stay inside the view. No root needed. On
-//! macOS the view is an APFS clone in the store; the command starts there, and absolute paths are not redirected.
+//! macOS the view is an APFS clone in the store; the command starts there, and the real repository is read-only to it.
 
 use crate::apply::{self, Base};
 use crate::FsError;
@@ -13,19 +13,24 @@ use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 fn bad(msg: impl Into<String>) -> FsError {
     FsError::BadLayer(msg.into())
 }
 
-/// Run `cmd` for `repo` (default: the git repository around the current directory), keeping working state in `store`
-/// (default: one per repository, under `~/.local/state/nodusfs`). Returns the exit status to pass on: the command's
-/// own if it failed, 3 if its changes could not be merged.
-pub fn run(repo: Option<PathBuf>, store: Option<PathBuf>, cmd: &[String]) -> Result<i32, FsError> {
-    // First, while the process still has one thread.
-    #[cfg(target_os = "linux")]
-    crate::fork::enter_namespace()?;
-    let cwd = std::env::current_dir()?.canonicalize()?;
+/// How a run behaves beyond where it runs.
+#[derive(Clone, Copy, Default)]
+pub struct Options {
+    /// How many times to run the command again, on the updated repository, after its changes conflict.
+    pub retries: u32,
+    /// macOS: let the command write to the real repository by absolute path.
+    pub allow_repo_writes: bool,
+}
+
+/// The repository (default: the git repository around `cwd`) and the store (default: one per repository, under
+/// `~/.local/state/nodusfs`), both canonical.
+fn locate(repo: Option<PathBuf>, store: Option<PathBuf>, cwd: &Path) -> Result<(PathBuf, PathBuf), FsError> {
     let repo = match repo {
         Some(repo) => repo.canonicalize().map_err(|e| bad(format!("{}: {e}", repo.display())))?,
         None => cwd
@@ -34,7 +39,6 @@ pub fn run(repo: Option<PathBuf>, store: Option<PathBuf>, cmd: &[String]) -> Res
             .map(Path::to_path_buf)
             .ok_or_else(|| bad("not in a git repository: pass --repo DIR"))?,
     };
-    let inside = cwd.strip_prefix(&repo).unwrap_or(Path::new("")).to_path_buf();
     let store = match store {
         Some(store) => store,
         None => default_store(&repo)?,
@@ -49,6 +53,23 @@ pub fn run(repo: Option<PathBuf>, store: Option<PathBuf>, cmd: &[String]) -> Res
     if link.strip_prefix("gitdir: ").is_some_and(|d| Path::new(d.trim()).is_relative()) {
         return Err(bad("this repository is a submodule: run from the repository that contains it"));
     }
+    Ok((repo, store))
+}
+
+fn timestamp() -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    format!("{}-{}", now.as_secs(), std::process::id())
+}
+
+/// Run `cmd` for `repo`, keeping working state in `store`. Returns the exit status to pass on: the command's own if it
+/// failed, 3 if its changes could not be merged.
+pub fn run(repo: Option<PathBuf>, store: Option<PathBuf>, cmd: &[String], options: Options) -> Result<i32, FsError> {
+    // First, while the process still has one thread.
+    #[cfg(target_os = "linux")]
+    crate::fork::enter_namespace()?;
+    let cwd = std::env::current_dir()?.canonicalize()?;
+    let (repo, store) = locate(repo, store, &cwd)?;
+    let inside = cwd.strip_prefix(&repo).unwrap_or(Path::new("")).to_path_buf();
     if repo.join(".git").is_file() {
         eprintln!(
             "nodusfs: warning: {} is a linked worktree: its git directory is outside it, so the agent's git \
@@ -56,54 +77,157 @@ pub fn run(repo: Option<PathBuf>, store: Option<PathBuf>, cmd: &[String]) -> Res
             repo.display()
         );
     }
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-    let id = format!("{}-{}", now.as_secs(), std::process::id());
+    let first = timestamp();
+    let mut previous: Option<String> = None;
+    let mut attempt = 0;
+    loop {
+        let id = if attempt == 0 { first.clone() } else { format!("{first}-retry{attempt}") };
 
-    // Other agents start and merge while this one works; the lock keeps either from seeing the other half done.
-    let lock = crate::gc::lock_store_wait(&store)?;
-    let view = View::new(&repo, &store, &store.join("runs").join(&id))?;
-    drop(lock);
+        // Other agents start and merge while this one works; the lock keeps either from seeing the other half done.
+        let lock = crate::gc::lock_store_wait(&store)?;
+        let view = View::new(&repo, &store, &store.join("runs").join(&id))?;
+        drop(lock);
 
-    let status = view.command(cmd, &repo, &inside)?;
+        let status = view.command(cmd, &repo, &inside, previous.as_deref(), options)?;
 
-    let _lock = crate::gc::lock_store_wait(&store)?;
-    match merge_back(&view, &repo, &store, &id, status) {
-        Ok(code) => {
-            view.discard()?;
-            Ok(code)
-        }
-        Err(e) => {
-            eprintln!("nodusfs: {e}");
-            eprintln!("nodusfs: nothing was discarded: what the agent wrote is under {}", view.dir.display());
-            Ok(1)
+        let _lock = crate::gc::lock_store_wait(&store)?;
+        let outcome = match merge_back(&view, &repo, &store, &id, status) {
+            Ok(outcome) => outcome,
+            Err(e) => {
+                eprintln!("nodusfs: {e}");
+                eprintln!("nodusfs: nothing was discarded: what the agent wrote is under {}", view.dir.display());
+                return Ok(1);
+            }
+        };
+        view.discard()?;
+        match outcome {
+            Outcome::Merged => return Ok(0),
+            Outcome::Failed(code) => return Ok(code),
+            Outcome::Conflict(branch) if attempt < options.retries => {
+                attempt += 1;
+                previous = branch;
+                eprintln!("nodusfs: running it again on the updated repository ({attempt} of {})", options.retries);
+            }
+            Outcome::Conflict(_) => return Ok(3),
         }
     }
 }
 
-fn merge_back(view: &View, repo: &Path, store: &Path, id: &str, status: std::process::ExitStatus) -> Result<i32, FsError> {
+enum Outcome {
+    Merged,
+    /// Nothing was merged; the branch holding the work, if one could be made.
+    Conflict(Option<String>),
+    Failed(i32),
+}
+
+fn merge_back(view: &View, repo: &Path, store: &Path, id: &str, status: std::process::ExitStatus) -> Result<Outcome, FsError> {
     // First, so that commits survive whatever goes wrong with the files.
     keep_commits(repo, view.root(), &format!("nodusfs/{id}"))?;
     let mut paths = view.changes()?;
     drop_ignored(repo, view.root(), &mut paths)?;
-    let code = match status.code() {
+    Ok(match status.code() {
         Some(0) => match apply::apply(view, view.root(), &paths, repo, &store.join("undo").join(id))? {
             Ok(done) => {
                 eprintln!("nodusfs: {} paths changed in {} ({} line-merged)", done.changes, repo.display(), done.merged);
-                0
+                Outcome::Merged
             }
             Err(conflicts) => {
                 eprintln!("nodusfs: conflict, nothing merged: {}", conflicts.join(", "));
-                keep_work(view, &paths, repo, store, id)?;
-                3
+                Outcome::Conflict(keep_work(view, &paths, repo, store, id)?)
             }
         },
         code => {
             eprintln!("nodusfs: the command failed, nothing merged");
             keep_work(view, &paths, repo, store, id)?;
-            code.unwrap_or(1)
+            Outcome::Failed(code.unwrap_or(1))
         }
+    })
+}
+
+static STOP: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn stop(_: libc::c_int) {
+    STOP.store(true, Ordering::SeqCst);
+}
+
+/// One `run` of `cmd` for each line of `tasks`, `jobs` at a time, each with its own log. The task replaces `{}` in the
+/// command, or is added as its last argument. Returns 0 if all of them were merged.
+pub fn swarm(
+    repo: Option<PathBuf>,
+    store: Option<PathBuf>,
+    tasks: &Path,
+    cmd: &[String],
+    jobs: usize,
+    options: Options,
+) -> Result<i32, FsError> {
+    let text = std::fs::read_to_string(tasks).map_err(|e| bad(format!("{}: {e}", tasks.display())))?;
+    let tasks: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).collect();
+    let cwd = std::env::current_dir()?.canonicalize()?;
+    let (repo, store) = locate(repo, store, &cwd)?;
+    let logs = store.join("swarm").join(timestamp());
+    std::fs::create_dir_all(&logs)?;
+    let exe = std::env::current_exe()?;
+    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+        // SAFETY: the handler only stores to an atomic. Programs started from here get the default back.
+        unsafe { libc::signal(signal, stop as *const () as libc::sighandler_t) };
+    }
+    eprintln!("nodusfs: {} tasks, {jobs} at a time, logs in {}", tasks.len(), logs.display());
+
+    let one = |n: usize, task: &str| -> Result<bool, FsError> {
+        let log = logs.join(format!("{n}.log"));
+        let out = std::fs::File::create(&log)?;
+        let mut args: Vec<String> = cmd.iter().map(|a| a.replace("{}", task)).collect();
+        if !cmd.iter().any(|a| a.contains("{}")) {
+            args.push(task.to_owned());
+        }
+        let mut run = Command::new(&exe);
+        run.arg("run").arg("--repo").arg(&repo).arg("--store").arg(&store);
+        run.arg("--retry").arg(options.retries.to_string());
+        if options.allow_repo_writes {
+            run.arg("--allow-repo-writes");
+        }
+        run.arg("--").args(&args).stdin(Stdio::null()).stdout(out.try_clone()?).stderr(out);
+        eprintln!("nodusfs: [{n}] started: {task}");
+        let status = run.status()?;
+        let said = String::from_utf8_lossy(&std::fs::read(&log)?).into_owned();
+        let last = |start: &str| said.lines().rev().find(|l| l.starts_with(start));
+        match status.code() {
+            Some(0) => {
+                let what = last("nodusfs: ").and_then(|l| l.strip_prefix("nodusfs: ")).unwrap_or_default();
+                eprintln!("nodusfs: [{n}] merged: {what}");
+            }
+            Some(3) if last("nodusfs: conflict").is_some() => {
+                eprintln!("nodusfs: [{n}] conflict: {task}");
+                if let Some(how) = last("nodusfs: to merge them yourself") {
+                    eprintln!("{how}");
+                }
+            }
+            _ => eprintln!("nodusfs: [{n}] failed, see {}", log.display()),
+        }
+        Ok(status.success())
     };
-    Ok(code)
+
+    let (next, merged) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    std::thread::scope(|scope| {
+        for _ in 0..jobs.clamp(1, tasks.len().max(1)) {
+            scope.spawn(|| {
+                while !STOP.load(Ordering::SeqCst) {
+                    let i = next.fetch_add(1, Ordering::SeqCst);
+                    let Some(task) = tasks.get(i) else { break };
+                    match one(i + 1, task) {
+                        Ok(true) => {
+                            merged.fetch_add(1, Ordering::SeqCst);
+                        }
+                        Ok(false) => {}
+                        Err(e) => eprintln!("nodusfs: [{}] {e}", i + 1),
+                    }
+                }
+            });
+        }
+    });
+    let merged = merged.into_inner();
+    eprintln!("nodusfs: {merged} of {} tasks merged into {}", tasks.len(), repo.display());
+    Ok(i32::from(merged != tasks.len()))
 }
 
 fn default_store(repo: &Path) -> Result<PathBuf, FsError> {
@@ -117,21 +241,25 @@ fn default_store(repo: &Path) -> Result<PathBuf, FsError> {
 }
 
 /// Keep work that was not merged: as files in the store and, in a git repository, as a branch to apply by hand.
-fn keep_work(view: &View, paths: &BTreeSet<String>, repo: &Path, store: &Path, id: &str) -> Result<(), FsError> {
+fn keep_work(view: &View, paths: &BTreeSet<String>, repo: &Path, store: &Path, id: &str) -> Result<Option<String>, FsError> {
     save(view, paths, &store.join("saved").join(id))?;
     if paths.is_empty() || !repo.join(".git").exists() {
-        return Ok(());
+        return Ok(None);
     }
     // Beside the `nodusfs/<id>/` branches of the agent's own commits, so neither can be in the other's way.
     let branch = format!("nodusfs/{id}-changes");
     let index = store.join("saved").join(id).join("index");
-    match commit_work(view, paths, repo, &index, &branch) {
-        Ok(true) => eprintln!("nodusfs: to merge them yourself: git cherry-pick --no-commit {branch}"),
+    let made = commit_work(view, paths, repo, &index, &branch);
+    let _ = std::fs::remove_file(index);
+    match made {
+        Ok(true) => {
+            eprintln!("nodusfs: to merge them yourself: git cherry-pick --no-commit {branch}");
+            return Ok(Some(branch));
+        }
         Ok(false) => {}
         Err(e) => eprintln!("nodusfs: warning: no branch for them, only the files above: {e}"),
     }
-    let _ = std::fs::remove_file(index);
-    Ok(())
+    Ok(None)
 }
 
 /// Put `branch` on two commits: the files the agent started from, then what it made of them, so that cherry-picking
@@ -360,6 +488,22 @@ fn ignore(signals: &[libc::c_int]) {
 
 /// Wait for the command. Ctrl-C goes to it too: it decides what that means, and this process stays to clean up.
 fn wait(mut command: Command, program: &str) -> Result<std::process::ExitStatus, FsError> {
+    const SIGNALS: [libc::c_int; 4] = [libc::SIGINT, libc::SIGQUIT, libc::SIGTERM, libc::SIGHUP];
+    static FIRST: std::sync::OnceLock<[libc::sighandler_t; 4]> = std::sync::OnceLock::new();
+    let first = FIRST.get_or_init(|| {
+        SIGNALS.map(|signal| {
+            // SAFETY: reads a disposition by setting it and putting it back.
+            unsafe {
+                let old = libc::signal(signal, libc::SIG_DFL);
+                libc::signal(signal, old);
+                old
+            }
+        })
+    });
+    for (signal, &old) in SIGNALS.into_iter().zip(first) {
+        // SAFETY: restores what was there.
+        unsafe { libc::signal(signal, old) };
+    }
     let mut child = command.spawn().map_err(|e| bad(format!("{program}: {e}")))?;
     ignore(&[libc::SIGINT, libc::SIGQUIT]);
     let status = child.wait()?;
@@ -397,13 +541,21 @@ impl View {
         &self.merged
     }
 
-    fn command(&self, cmd: &[String], repo: &Path, inside: &Path) -> Result<std::process::ExitStatus, FsError> {
+    fn command(
+        &self,
+        cmd: &[String],
+        repo: &Path,
+        inside: &Path,
+        previous: Option<&str>,
+        _options: Options,
+    ) -> Result<std::process::ExitStatus, FsError> {
         let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_encoded_bytes()).map_err(|_| bad("NUL in a path"));
         // Collected again so that an empty `inside` leaves no trailing slash in `PWD`.
         let here: PathBuf = repo.join(inside).components().collect();
         let (from, to, cwd) = (c(&self.merged)?, c(repo)?, c(&here)?);
         let mut command = Command::new(&cmd[0]);
         command.args(&cmd[1..]).env("PWD", &here);
+        command.envs(previous.map(|branch| ("NODUSFS_PREVIOUS", branch)));
         let bind = move || {
             let none = std::ptr::null();
             // SAFETY: every pointer is null or a NUL-terminated string owned by this closure. The calls are safe
@@ -487,6 +639,17 @@ fn clone_tree(from: &Path, to: &Path) -> Result<(), FsError> {
     }
 }
 
+/// `sandbox-exec`, set to refuse writes under `repo` and allow everything else.
+#[cfg(target_os = "macos")]
+fn read_only(repo: &Path) -> Command {
+    let mut define = std::ffi::OsString::from("REPO=");
+    define.push(repo);
+    let mut command = Command::new("/usr/bin/sandbox-exec");
+    command.arg("-D").arg(define);
+    command.args(["-p", "(version 1)(allow default)(deny file-write* (subpath (param \"REPO\")))"]);
+    command
+}
+
 /// A file as it was when cloned. Any later change moves the change time, which nothing can set back.
 #[cfg(target_os = "macos")]
 fn stamp(path: &Path) -> Option<[i64; 6]> {
@@ -533,10 +696,27 @@ impl View {
         &self.merged
     }
 
-    fn command(&self, cmd: &[String], _repo: &Path, inside: &Path) -> Result<std::process::ExitStatus, FsError> {
+    fn command(
+        &self,
+        cmd: &[String],
+        repo: &Path,
+        inside: &Path,
+        previous: Option<&str>,
+        options: Options,
+    ) -> Result<std::process::ExitStatus, FsError> {
         let cwd: PathBuf = self.merged.join(inside).components().collect();
-        let mut command = Command::new(&cmd[0]);
+        let mut command = if options.allow_repo_writes {
+            Command::new(&cmd[0])
+        } else if read_only(repo).arg("/usr/bin/true").output().is_ok_and(|o| o.status.success()) {
+            let mut command = read_only(repo);
+            command.arg(&cmd[0]);
+            command
+        } else {
+            eprintln!("nodusfs: warning: already in a sandbox, so writes to the repository by absolute path are not blocked");
+            Command::new(&cmd[0])
+        };
         command.args(&cmd[1..]).current_dir(&cwd).env("PWD", &cwd);
+        command.envs(previous.map(|branch| ("NODUSFS_PREVIOUS", branch)));
         wait(command, &cmd[0])
     }
 

@@ -61,6 +61,25 @@ git cherry-pick --no-commit "$branch" || fail "cherry-pick of saved work"
 [ "$(git diff --cached --name-status | tr '\t\n' '  ')" = "A extra D link M src/lines " ] || fail "saved branch contents"
 git reset -q --hard
 
+# With a retry, the command runs again on the updated repository, told where its first attempt is.
+run bash -c 'sleep 1; edit "s/^5$/five/" src/lines' &
+first=$!
+"$bin" run --retry 1 -- bash -c '
+    if [ -z "${NODUSFS_PREVIOUS:-}" ]; then edit "s/^5$/FIVE/" src/lines; sleep 3
+    else git rev-parse -q --verify "$NODUSFS_PREVIOUS" >/dev/null && edit "s/^five$/both/" src/lines
+    fi' || fail "retry"
+wait $first
+grep -qx both src/lines || fail "retried on the updated file"
+git checkout -q .
+
+# A swarm: one run per task. Two tasks append to one file, so one must be run again; the third fails.
+printf '# tasks\na\n\nb\nc\n' > "$t/tasks"
+status=0
+"$bin" swarm "$t/tasks" -- bash -c '[ "$0" != c ] || exit 7; echo "$0" >> list; sleep 2' '{}' 2>"$t/log" || status=$?
+[ "$status" = 1 ] && grep -q '2 of 3 tasks merged' "$t/log" || { cat "$t/log"; fail "swarm"; }
+[ "$(sort list | tr '\n' ' ')" = "a b " ] || fail "swarm results"
+rm list
+
 # The user edits while an agent works: other lines merge, the same line is the user's.
 repo=$(pwd)
 run bash -c 'sleep 3; edit "s/^7$/seven/" src/lines' &
@@ -163,5 +182,12 @@ if [ "$(uname)" = Linux ]; then
     [ ! -e absolute ] || fail "written to the real repository while running"
     wait $first
     [ "$(cat absolute)" = a ] || fail "absolute write lost"
+else
+    # macOS: the real repository cannot be written through its absolute path, unless allowed.
+    status=0
+    run bash -c "echo a > '$repo/absolute'" || status=$?
+    [ "$status" != 0 ] && [ ! -e absolute ] || fail "absolute write reached the repository"
+    "$bin" run --allow-repo-writes -- bash -c "echo a > '$repo/absolute'"
+    [ "$(cat absolute)" = a ] || fail "--allow-repo-writes"
 fi
 echo "swarm run: ok"
