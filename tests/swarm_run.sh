@@ -73,6 +73,12 @@ wait $first || status=$?
 [ "$status" = 3 ] && grep -qx NINE src/lines || fail "user edit must win"
 git checkout -q .
 
+# A directory moved aside and replaced by a link to it: the files under the old name are gone, not "unchanged".
+mkdir moved && echo m > moved/f && git add -A && g commit -qm moved
+run bash -c 'mv moved elsewhere && ln -s elsewhere moved'
+[ -L moved ] && [ "$(cat elsewhere/f)" = m ] || fail "directory moved behind a link"
+git add -A && g commit -qm linked
+
 # A failing command merges nothing and passes its status on.
 status=0
 run bash -c 'echo bad > src/lines; exit 7' || status=$?
@@ -82,7 +88,7 @@ run bash -c 'echo bad > src/lines; exit 7' || status=$?
 run bash -c 'echo c > committed && git add committed && g commit -qm agent-work'
 branch=$(git branch --list 'nodusfs/*' --format='%(refname:short)' | tail -1)
 [ "$(git log -1 --format=%s "$branch")" = agent-work ] || fail "agent commit"
-[ "$(cat committed)" = c ] && [ "$(git log -1 --format=%s)" = two-agents ] || fail "commit leaked"
+[ "$(cat committed)" = c ] && [ "$(git log -1 --format=%s)" = linked ] || fail "commit leaked"
 
 # Linux: the repository's own path is the agent's view, so absolute paths stay inside it.
 if [ "$(uname)" = Linux ]; then

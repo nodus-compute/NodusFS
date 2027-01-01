@@ -90,7 +90,7 @@ fn join(dir: &str, name: &str) -> String {
 }
 
 /// Add to `out` every path at or below `p` where the tree at `new` differs from `base`. `.git` is left out: each
-/// agent's repository state is its own. `untouched` may answer for a file without reading it.
+/// agent's repository state is its own. `untouched` may answer for a file without looking at the base.
 pub fn compare(
     base: &dyn Base,
     new: &Path,
@@ -98,13 +98,28 @@ pub fn compare(
     untouched: &dyn Fn(&str) -> bool,
     out: &mut BTreeSet<String>,
 ) -> Result<(), FsError> {
+    walk(base, new, p, false, untouched, out)
+}
+
+/// `in_dir`: the directory holding `p` is a real directory in the view, so what `untouched` says of `p` can be
+/// believed (reached through a symlink, a moved file would still look as it did).
+fn walk(
+    base: &dyn Base,
+    new: &Path,
+    p: &str,
+    in_dir: bool,
+    untouched: &dyn Fn(&str) -> bool,
+    out: &mut BTreeSet<String>,
+) -> Result<(), FsError> {
+    if in_dir && untouched(p) {
+        return Ok(());
+    }
     if p.split('/').any(|part| part == ".git") {
         return Ok(());
     }
     let (was, is) = (base.get(p), find(new, p));
     let (was_dir, is_dir) = (kind(was.as_deref()) == Some(Kind::Dir), kind(is.as_deref()) == Some(Kind::Dir));
-    let skip = !was_dir && !is_dir && was.is_some() && is.is_some() && untouched(p);
-    if !p.is_empty() && !skip && !same(was.as_deref(), is.as_deref())? {
+    if !p.is_empty() && !same(was.as_deref(), is.as_deref())? {
         out.insert(p.to_owned());
     }
     let mut below = BTreeSet::new();
@@ -115,7 +130,7 @@ pub fn compare(
         below.extend(names(dir)?);
     }
     for name in below {
-        compare(base, new, &join(p, &name), untouched, out)?;
+        walk(base, new, &join(p, &name), is_dir, untouched, out)?;
     }
     Ok(())
 }
