@@ -42,7 +42,7 @@ pub fn names(dir: &Path) -> Result<BTreeSet<String>, FsError> {
         match entry?.file_name().into_string() {
             Ok(name) => out.insert(name),
             Err(name) => {
-                eprintln!("nodusfs: warning: left alone, the name is not UTF-8: {}", dir.join(name).display());
+                say!("nodusfs: warning: left alone, the name is not UTF-8: {}", dir.join(name).display());
                 false
             }
         };
@@ -52,7 +52,7 @@ pub fn names(dir: &Path) -> Result<BTreeSet<String>, FsError> {
 
 /// `find`, and the names on disk are exactly these: a case-insensitive filesystem also answers to other spellings,
 /// which would make a rename that changes only case look like no change.
-fn exact(found: Option<PathBuf>, p: &str) -> Option<PathBuf> {
+pub fn exact(found: Option<PathBuf>, p: &str) -> Option<PathBuf> {
     let found = found?;
     if cfg!(target_os = "macos") {
         let mut at = found.as_path();
@@ -296,7 +296,7 @@ pub fn apply(
         // Taken before anything reads the file, so that a save from here on is noticed.
         let seen = stamp(now.as_deref());
         if kind(is.as_deref()) == Some(Kind::Other) {
-            eprintln!("nodusfs: warning: not copied back, it is a socket, FIFO or device: {p}");
+            say!("nodusfs: warning: not copied back, it is a socket, FIFO or device: {p}");
             continue;
         }
         // Unchanged by the agent, or the repository already has it.

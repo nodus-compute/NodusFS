@@ -137,8 +137,8 @@ tree, uncommitted:
 - **All or nothing.** If one file conflicts, or the command fails, none of that
   run is merged. Its changes are kept on a `nodusfs/<id>-changes` branch, and
   the message gives the command to merge them yourself:
-  `git cherry-pick --no-commit <branch>`, then resolve conflicts as usual (commit
-  or stash your own edits to those files first). If writing fails partway, what
+  `git cherry-pick --no-commit <branch>`, then resolve conflicts as usual (first
+  commit what is uncommitted in those files, including what other agents merged). If writing fails partway, what
   was written is put back.
 - **Commits survive.** Commits the agent made, on any branch or in a submodule,
   are fetched into `nodusfs/<id>/...` branches.
