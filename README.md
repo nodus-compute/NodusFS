@@ -82,7 +82,7 @@ Every number, method, and later pass is in [docs/performance.md](docs/performanc
 
 On Linux, many agents can work on one tree at once, each in its own kernel
 overlayfs over a shared copy, and merge their changes back without overwriting
-each other.
+each other. Two agents can edit different lines of the same file.
 
 ```sh
 cargo build --release                                       # then, as root:
@@ -93,8 +93,9 @@ nodusfs fork --store STORE --ns main b1                     # the next generatio
 nodusfs publish --store STORE                               # turns joined generations into a layer
 ```
 
-`join` refuses to overwrite a path another agent changed first: it exits 3 and
-leaves that fork mounted. Run it after the agent has stopped. `nodusfs drop`
+`join` merges a text file that two agents changed, line by line, as git does.
+Where their changes overlap (or for binary files, or a delete against an edit) it
+exits 3 and leaves the later fork mounted. Run it after the agent has stopped. `nodusfs drop`
 discards a fork. `serve` and `mount` hold the store, so `fork` waits for them.
 
 `join` costs what changed, not what the tree holds: it writes the merged changes
@@ -108,6 +109,23 @@ disk until you do.
 agents wrote. This code has an integration test but no independent security review. Keep the
 store and the directories that hold forks writable by root only, and do not rely
 on it as the only boundary around a hostile agent.
+
+### Merging real commits
+
+We replayed real commits as 16 agents working from the same starting tree, one
+commit each, over 12 windows of history:
+
+| Repository | Agents | Share a file with an earlier agent | Conflicts left |
+|---|---|---|---|
+| ripgrep | 192 | 86 (45%) | 0 |
+| Flask | 192 | 56 (29%) | 0 |
+
+Merging by whole file, most of those shared files would have been conflicts. The
+172 line merges gave the same bytes as `git merge-file`. Read the zero as a best
+case: only commits that apply to the starting tree on their own were used, and
+agents that cannot see each other will overlap more. A clean line merge can also
+still be wrong code, as with git, so run your tests after joining.
+[replay.py](bench/swarm/replay.py) reproduces this.
 
 ### What we measured
 
@@ -145,8 +163,8 @@ machine: NodusFS 0.32 s, JuiceFS clone 367 s, NFS `cp -a` 303 s.
   several hundred times.
 - **On par with a hand-tuned overlayfs script**, which moves each agent's files
   into a new overlay layer. In most rows they are within 10% of each other.
-- **What NodusFS adds over that script:** conflicts are detected instead of
-  silently overwritten, long chains of generations keep working, and the result
+- **What NodusFS adds over that script:** changes to one file are merged or
+  reported instead of silently overwritten, long chains of generations keep working, and the result
   can be published as a content-addressed layer to deduplicate, garbage collect
   or serve over the network.
 - **Reads and writes are the kernel's.** NodusFS runs on overlayfs, so it cannot

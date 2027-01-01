@@ -494,6 +494,17 @@ impl Op {
 struct Set {
     root: PathBuf,
     ops: BTreeMap<String, Op>,
+    /// Files whose contents are a line merge rather than what is under `root`.
+    merged: HashMap<String, Vec<u8>>,
+}
+
+impl Set {
+    fn contents(&self, p: &str, op: Op) -> Result<Vec<u8>, FsError> {
+        match self.merged.get(p) {
+            Some(data) => Ok(data.clone()),
+            None => contents(&self.root, p, op),
+        }
+    }
 }
 
 /// The directory holding `rel`, pinned by descriptor, and the last component.
@@ -597,7 +608,7 @@ fn scan(upper: &Path, lower: &[PathBuf]) -> Result<Set, FsError> {
             }
         }
     }
-    Ok(Set { root: upper.to_path_buf(), ops })
+    Ok(Set { root: upper.to_path_buf(), ops, merged: HashMap::new() })
 }
 
 /// Whether both sides leave the same thing at `p`. A replaced directory is the same only if everything in it is.
@@ -607,7 +618,7 @@ fn same(a: &Set, b: &Set, p: &str) -> Result<bool, FsError> {
         return Ok(false);
     }
     Ok(match x {
-        Op::File { .. } | Op::Link => contents(&a.root, p, x)? == contents(&b.root, p, y)?,
+        Op::File { .. } | Op::Link => a.contents(p, x)? == b.contents(p, y)?,
         Op::Removed | Op::Dir { opaque: false } => true,
         Op::Dir { opaque: true } => {
             let prefix = format!("{p}/");
@@ -651,6 +662,35 @@ fn clashes(mine: &Set, theirs: &Set) -> Result<Vec<String>, FsError> {
     }
     out.dedup();
     Ok(out)
+}
+
+/// Merge `mine`'s changes to the file at `p` with the changes `others` (oldest first) made to it since the fork's
+/// view `lower`. `false` when that is not a clean merge of text: the clash then stands.
+fn merge_lines(mine: &mut Set, others: &[&Set], lower: &[PathBuf], p: &str) -> Result<bool, FsError> {
+    let Some(&Op::File { exec }) = mine.ops.get(p) else { return Ok(false) };
+    // What the others left at `p`: the last to write it, unless someone removed or replaced it afterwards.
+    let mut current: Option<(&Set, Op)> = None;
+    for &set in others {
+        if let Some(&op) = set.ops.get(p) {
+            current = Some((set, op));
+        } else if p.match_indices('/').any(|(i, _)| set.ops.get(&p[..i]).is_some_and(|o| o.replaces())) {
+            current = None;
+        }
+    }
+    let Some((theirs, op @ Op::File { exec: their_exec })) = current else { return Ok(false) };
+    let Some((at, old)) = below(lower, p).filter(|(_, m)| m.is_file()) else { return Ok(false) };
+    let was_exec = old.mode() & 0o111 != 0;
+    let base = contents(at, p, Op::File { exec: was_exec })?;
+    let (ours, new) = (theirs.contents(p, op)?, mine.contents(p, Op::File { exec })?);
+    // As git does: anything with a NUL byte is binary and has no lines to merge.
+    if [&base, &ours, &new].iter().any(|data| data.contains(&0)) {
+        return Ok(false);
+    }
+    let Ok(data) = diffy::merge_bytes(&base, &ours, &new) else { return Ok(false) };
+    mine.merged.insert(p.to_owned(), data);
+    // Whichever side changed the executable bit wins.
+    mine.ops.insert(p.to_owned(), Op::File { exec: if exec == was_exec { their_exec } else { exec } });
+    Ok(true)
 }
 
 fn remove_any(path: &Path) -> Result<(), FsError> {
@@ -718,7 +758,7 @@ fn apply(set: &Set, to: &Path, owner: Option<(u32, u32)>, newer: bool) -> Result
                 check(unsafe { libc::mknod(c.as_ptr(), libc::S_IFCHR, 0) }, &format!("whiteout {p}"))?;
             }
             Op::Link => {
-                let target = contents(&set.root, p, op)?;
+                let target = set.contents(p, op)?;
                 remove_any(&dest)?;
                 let target = <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(&target);
                 std::os::unix::fs::symlink(target, &dest)?;
@@ -729,7 +769,7 @@ fn apply(set: &Set, to: &Path, owner: Option<(u32, u32)>, newer: bool) -> Result
                 std::fs::hard_link(set.root.join(p), &dest)?;
             }
             Op::File { exec } => {
-                let data = contents(&set.root, p, op)?;
+                let data = set.contents(p, op)?;
                 remove_any(&dest)?;
                 std::fs::write(&dest, data)?;
                 std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(if exec { 0o755 } else { 0o644 }))?;
@@ -904,6 +944,8 @@ pub struct Joined {
     /// Forks merged (or with nothing to merge) and discarded, and their changed paths.
     pub joined: Vec<PathBuf>,
     pub changes: usize,
+    /// Files that two agents changed on different lines, merged.
+    pub merged: usize,
     /// Forks left mounted and unchanged, with the paths another agent changed first.
     pub conflicts: Vec<(PathBuf, String)>,
 }
@@ -953,17 +995,26 @@ pub fn join(root: &Path, open: Open, dirs: &[PathBuf]) -> Result<Joined, FsError
         let oldest = group.iter().map(|(_, r, _)| r.gen).min().unwrap_or(chain.count);
         let since: Vec<Set> = (oldest..chain.count).map(|n| scan(&chain.delta(root, n), &[])).collect::<Result<_, _>>()?;
         let mut batch: Vec<(PathBuf, Set)> = Vec::new();
-        for (dir, record, set) in group {
+        for (dir, record, mut set) in group {
+            let others: Vec<&Set> =
+                since.iter().skip((record.gen - oldest) as usize).chain(batch.iter().map(|(_, s)| s)).collect();
             let mut clash: Vec<String> = Vec::new();
-            for other in since.iter().skip((record.gen - oldest) as usize).chain(batch.iter().map(|(_, s)| s)) {
+            for other in &others {
                 clash.extend(clashes(&set, other)?);
             }
-            if clash.is_empty() {
+            clash.sort();
+            clash.dedup();
+            let mut left: Vec<String> = Vec::new();
+            for p in clash {
+                if !merge_lines(&mut set, &others, &record.lower, &p)? {
+                    left.push(p);
+                }
+            }
+            if left.is_empty() {
+                out.merged += set.merged.len();
                 batch.push((dir, set));
             } else {
-                clash.sort();
-                clash.dedup();
-                out.conflicts.push((dir, clash.join(", ")));
+                out.conflicts.push((dir, left.join(", ")));
             }
         }
         if batch.iter().any(|(_, set)| !set.ops.is_empty()) {

@@ -83,6 +83,31 @@ status=0
 echo new > r4/merged/redo/new && rm r4/merged/redo/z
 "$bin" join --store store r4
 
+# Changes to different lines of one file merge, within a batch and across generations; the same line does not.
+"$bin" fork --store store --ns main t1
+seq 1 20 > t1/merged/lines
+"$bin" join --store store t1
+"$bin" fork --store store --ns main l1 l2 l3 l4 l5
+sed -i 's/^2$/two/' l1/merged/lines
+sed -i 's/^10$/ten/' l2/merged/lines
+sed -i 's/^2$/TWO/' l3/merged/lines
+sed -i 's/^18$/eighteen/' l4/merged/lines && chmod +x l4/merged/lines
+printf 'a\0b\n' > l5/merged/lines
+status=0
+"$bin" join --store store l1 l2 l3 || status=$?
+[ "$status" = 3 ] || { echo "the same line changed twice must conflict, got $status"; exit 1; }
+"$bin" drop --store store l3
+"$bin" join --store store l4
+status=0
+"$bin" join --store store l5 || status=$?
+[ "$status" = 3 ] || { echo "binary files must not merge, got $status"; exit 1; }
+"$bin" drop --store store l5
+"$bin" fork --store store --ns main merged
+seq 1 20 | sed 's/^2$/two/; s/^10$/ten/; s/^18$/eighteen/' | diff - merged/merged/lines
+[ -x merged/merged/lines ]
+rm merged/merged/lines
+"$bin" join --store store merged
+
 # A fork that outlives many generations is still checked against all of them.
 "$bin" fork --store store --ns main old
 echo stale > old/merged/gen

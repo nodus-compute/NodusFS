@@ -118,7 +118,7 @@ fn swarm(cmd: &str, a: &Args) {
         }
         "join" => {
             let out = fork::join(root, &open, &dirs).unwrap_or_else(|e| die(e));
-            eprintln!("nodusfs: joined {} forks ({} changes)", out.joined.len(), out.changes);
+            eprintln!("nodusfs: joined {} forks ({} changes, {} files line-merged)", out.joined.len(), out.changes, out.merged);
             for (d, paths) in &out.conflicts {
                 eprintln!("nodusfs: conflict, {} left in place: {paths}", d.display());
             }
