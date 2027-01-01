@@ -139,17 +139,29 @@ fn swarm(cmd: &str, a: &Args) {
     }
 }
 
-/// `run`: one command in its own view of a repository, merged back when it succeeds.
+/// `run`: one command in its own view of a repository, merged back when it succeeds. `swarm`: one for each task.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn run_agent(argv: &[String]) {
+fn run_agent(argv: &[String], swarm: bool) {
     let split = argv.iter().position(|a| a == "--").unwrap_or_else(|| die("run needs -- CMD..."));
-    let (a, cmd) = (parse(&argv[..split], &[]), &argv[split + 1..]);
-    if cmd.is_empty() || !a.rest.is_empty() || a.opts.keys().any(|k| k != "repo" && k != "store") {
-        die("usage: nodusfs run [--repo DIR] [--store DIR] -- CMD...");
+    let (a, cmd) = (parse(&argv[..split], &["allow-repo-writes"]), &argv[split + 1..]);
+    let known = ["repo", "store", "retry", "jobs"];
+    if cmd.is_empty() || a.rest.len() != usize::from(swarm) || a.opts.keys().any(|k| !known.contains(&k.as_str())) {
+        die("usage: nodusfs run [--repo DIR] [--store DIR] [--retry N] [--allow-repo-writes] -- CMD...\n       \
+             nodusfs swarm [--jobs N] [the options of run] TASKS_FILE -- CMD...");
     }
     let path = |k: &str| a.opts.get(k).map(PathBuf::from);
-    let code = nodusfs::run::run(path("repo"), path("store"), cmd).unwrap_or_else(|e| die(e));
-    std::process::exit(code);
+    let options = nodusfs::run::Options {
+        // A swarm's tasks conflict with each other in the ordinary course: one more go is the default there.
+        retries: a.num("retry", u64::from(swarm)) as u32,
+        allow_repo_writes: !a.flags.is_empty(),
+    };
+    let code = if swarm {
+        let jobs = a.num("jobs", 4) as usize;
+        nodusfs::run::swarm(path("repo"), path("store"), a.rest[0].as_ref(), cmd, jobs, options)
+    } else {
+        nodusfs::run::run(path("repo"), path("store"), cmd, options)
+    };
+    std::process::exit(code.unwrap_or_else(|e| die(e)));
 }
 
 fn owner(a: &Args) -> Option<(u32, u32)> {
@@ -164,7 +176,7 @@ fn main() {
     let Some(cmd) = argv.first() else {
         die("usage: nodusfs seal|materialize|serve|token|pull|push|gc|pin|unpin|pack-seal|pack-wake|pack-serve|pack-bench ...")
     };
-    let ours = if cmd == "run" { &argv[..0] } else { &argv[1..] };
+    let ours = if cmd == "run" || cmd == "swarm" { &argv[..0] } else { &argv[1..] };
     let a = parse(ours, &["skip-existing", "dry-run", "full"]);
     let t = Instant::now();
     match cmd.as_str() {
@@ -280,7 +292,7 @@ fn main() {
         #[cfg(target_os = "linux")]
         "fork" | "join" | "drop" | "publish" => swarm(cmd, &a),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        "run" => run_agent(&argv[1..]),
+        "run" | "swarm" => run_agent(&argv[1..], cmd == "swarm"),
         "pack-seal" => run_pack_seal(&a),
         "pack-wake" => run_pack_wake(&a),
         "pack-serve" => run_pack_serve(&a),
