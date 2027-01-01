@@ -26,6 +26,7 @@ export -f g edit
 [ "$(run id -u)" = "$(id -u)" ] || fail "uid"
 run git status --porcelain
 (cd src && run bash -c '[ -f lines ]') || fail "subdirectory"
+run bash -c 'ps -p $$ >/dev/null' || fail "ps"
 
 # Two agents at once, on different lines of one file; one also reshapes directories, a mode and a link.
 run bash -c 'sleep 2; edit "s/^2$/two/" src/lines' &

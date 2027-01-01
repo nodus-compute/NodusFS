@@ -640,14 +640,17 @@ fn clone_tree(from: &Path, to: &Path) -> Result<(), FsError> {
     }
 }
 
-/// `sandbox-exec`, set to refuse writes under `repo` and allow everything else.
+/// `sandbox-exec`, set to refuse writes under `repo` and allow everything else. `ps` and `top` are setuid, which a
+/// sandbox may not start: they run outside it (neither writes files), as agents and their hooks expect them.
 #[cfg(target_os = "macos")]
 fn read_only(repo: &Path) -> Command {
     let mut define = std::ffi::OsString::from("REPO=");
     define.push(repo);
     let mut command = Command::new("/usr/bin/sandbox-exec");
     command.arg("-D").arg(define);
-    command.args(["-p", "(version 1)(allow default)(deny file-write* (subpath (param \"REPO\")))"]);
+    let profile = "(version 1)(allow default)(deny file-write* (subpath (param \"REPO\")))\
+                   (allow process-exec (literal \"/bin/ps\") (literal \"/usr/bin/top\") (with no-sandbox))";
+    command.args(["-p", profile]);
     command
 }
 
