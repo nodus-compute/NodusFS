@@ -136,6 +136,20 @@ branch=$(git branch --list 'nodusfs/*' --format='%(refname:short)' | grep -v '/s
 [ "$(git log -1 --format=%s "$branch")" = agent-work ] || fail "agent commit"
 [ "$(cat committed)" = c ] && [ "$(git log -1 --format=%s)" = "$head" ] || fail "commit leaked"
 
+# A submodule: edits to its files arrive even if the outer repository's ignore rules match them, and so do commits
+# made inside it.
+git init -q "$t/lib" && (cd "$t/lib" && echo v1 > kept.log && git add -f kept.log && g commit -qm lib)
+git -c protocol.file.allow=always submodule --quiet add "$t/lib" sub
+g commit -qm submodule
+run bash -c 'echo v2 > sub/kept.log'
+[ "$(cat sub/kept.log)" = v2 ] || fail "submodule file matched by an outer ignore rule"
+git -C sub checkout -q kept.log
+run bash -c 'cd sub && echo n > new && git add new && g commit -qm in-submodule'
+[ -n "$(git -C sub log --all --format=%s | grep -x in-submodule)" ] || fail "submodule commit"
+status=0
+(cd sub && "$bin" run --repo . -- true) 2>"$t/log" || status=$?
+[ "$status" != 0 ] && grep -q 'is a submodule' "$t/log" || fail "a submodule must be refused"
+
 # Linux: the repository's own path is the agent's view, so absolute paths stay inside it.
 if [ "$(uname)" = Linux ]; then
     run bash -c "[ \"\$PWD\" = '$repo' ] && echo a > '$repo/absolute' && sleep 3" &

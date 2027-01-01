@@ -43,9 +43,14 @@ pub fn run(repo: Option<PathBuf>, store: Option<PathBuf>, cmd: &[String]) -> Res
     if store.starts_with(&repo) {
         return Err(bad("the store cannot be inside the repository"));
     }
+    // Checked now, not after the agent has done its work: a relative git directory does not resolve from a view.
+    let link = std::fs::read_to_string(repo.join(".git")).unwrap_or_default();
+    if link.strip_prefix("gitdir: ").is_some_and(|d| Path::new(d.trim()).is_relative()) {
+        return Err(bad("this repository is a submodule: run from the repository that contains it"));
+    }
     if repo.join(".git").is_file() {
         eprintln!(
-            "nodusfs: warning: {} is a linked worktree or submodule: its git directory is outside it, so the agent's git \
+            "nodusfs: warning: {} is a linked worktree: its git directory is outside it, so the agent's git \
              commands act on the real repository",
             repo.display()
         );

@@ -107,8 +107,10 @@ tree, uncommitted:
   another agent made meanwhile are kept. Changes to different lines of one file
   merge, as in git.
 - **All or nothing.** If one file conflicts, or the command fails, none of that
-  run is merged. Its files are saved and the message says where.
-- **Commits survive.** If an agent commits, you get a `nodusfs/<id>` branch.
+  run is merged. Its files are saved and the message says where. If writing
+  fails partway, what was written is put back.
+- **Commits survive.** Commits the agent made, on any branch or in a submodule,
+  are fetched into `nodusfs/<id>/...` branches.
 - **Ignored files stay behind.** Build outputs and installed packages that git
   ignores are visible to the agent but not copied back.
 
@@ -141,9 +143,11 @@ small virtual machines; a recent Mac should do better, but that has not been
 measured.
 
 Working state lives under `~/.local/state/nodusfs` (`--store` moves it), and can
-be deleted whenever no run is active. Ignored files are part of each view, so a
+be deleted whenever no run is active, unless it holds saved work you want. Ignored files are part of each view, so a
 very large build directory slows every run. In a linked git worktree, the
-agent's git commands act on the real repository.
+agent's git commands act on the real repository. Run from the outer repository,
+not from inside a submodule. Sockets, FIFOs and names that are not UTF-8 are not
+copied into or out of a view.
 
 ### The steps on their own
 
