@@ -203,7 +203,7 @@ const MARKER: usize = 64;
 /// any conflicting region changed or removed a line. Not for JSON or lock files, which two additions can break.
 fn keep_both(p: &str, sides: [&[u8]; 3]) -> Option<Vec<u8>> {
     let name = p.rsplit('/').next().unwrap_or(p);
-    let marked = |data: &[u8]| data.windows(MARKER).any(|w| [b'<', b'|', b'=', b'>'].iter().any(|&c| w.iter().all(|&b| b == c)));
+    let marked = |data: &[u8]| data.windows(MARKER).any(|w| b"<|=>".iter().any(|&c| w.iter().all(|&b| b == c)));
     // A last line without a newline would be joined to what follows it.
     let unfinished = |data: &[u8]| !data.is_empty() && !data.ends_with(b"\n");
     if name.ends_with(".json") || name.contains("lock") || sides.iter().any(|d| unfinished(d) || marked(d)) {
