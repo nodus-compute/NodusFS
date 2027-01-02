@@ -23,6 +23,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 pub const EXEC: &str = ".nodusfs/x/";
 pub const LINK: &str = ".nodusfs/l/";
@@ -627,28 +628,45 @@ fn seal(store: &NodusStore, root: &Path, limits: SealLimits) -> Result<(LayerId,
     if stat_bytes > limits.max_bytes {
         return Err(bad(format!("tree has {stat_bytes} bytes, over the limit of {}", limits.max_bytes)));
     }
-    let (mut entries, mut files, mut read) = (Vec::new(), Vec::new(), 0u64);
-    for f in found {
-        match f {
-            Found::File { logical, path, exec, .. } => {
-                if exec {
-                    entries.push(mark(EXEC, &logical));
+    // Reading and hashing is what a seal costs, and one file does not depend on another: one worker a core.
+    let jobs = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
+    let (next, read) = (AtomicUsize::new(0), AtomicU64::new(0));
+    type Part = (Vec<EntryManifest>, Vec<SealedFile>);
+    let one = || -> Result<Part, FsError> {
+        let (mut entries, mut files) = (Vec::new(), Vec::new());
+        while let Some(f) = found.get(next.fetch_add(1, Ordering::Relaxed)) {
+            match f {
+                Found::File { logical, path, exec, .. } => {
+                    if *exec {
+                        entries.push(mark(EXEC, logical));
+                    }
+                    let data = std::fs::read(path)?;
+                    let size = data.len() as u64;
+                    if read.fetch_add(size, Ordering::Relaxed) + size > limits.max_bytes {
+                        return Err(bad(format!("tree grew past the limit of {} bytes while sealing", limits.max_bytes)));
+                    }
+                    let chunks = store.put_chunks(&tree_chunks(&data))?;
+                    files.push(SealedFile { path: logical.clone(), size, sha256: chunk::hex(&Sha256::digest(&data)) });
+                    entries.push(EntryManifest { path: logical.clone(), chunks, size });
                 }
-                let data = std::fs::read(&path)?;
-                read += data.len() as u64;
-                if read > limits.max_bytes {
-                    return Err(bad(format!("tree grew past the limit of {} bytes while sealing", limits.max_bytes)));
+                Found::Link { logical, target } => {
+                    let chunks = store.put_chunks(&[target])?;
+                    entries.push(EntryManifest { path: format!("{LINK}{logical}"), chunks, size: target.len() as u64 });
                 }
-                let chunks = store.put_chunks(&tree_chunks(&data))?;
-                files.push(SealedFile { path: logical.clone(), size: data.len() as u64, sha256: chunk::hex(&Sha256::digest(&data)) });
-                entries.push(EntryManifest { path: logical, chunks, size: data.len() as u64 });
+                Found::EmptyDir { logical } => entries.push(mark(DIR, logical)),
             }
-            Found::Link { logical, target } => {
-                let chunks = store.put_chunks(&[&target])?;
-                entries.push(EntryManifest { path: format!("{LINK}{logical}"), chunks, size: target.len() as u64 });
-            }
-            Found::EmptyDir { logical } => entries.push(mark(DIR, &logical)),
         }
+        Ok((entries, files))
+    };
+    let parts: Vec<Result<Part, FsError>> = std::thread::scope(|s| {
+        let workers: Vec<_> = (0..jobs).map(|_| s.spawn(one)).collect();
+        workers.into_iter().map(|w| w.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
+    });
+    let (mut entries, mut files) = (Vec::new(), Vec::new());
+    for part in parts {
+        let (e, f) = part?;
+        entries.extend(e);
+        files.extend(f);
     }
     validate(&entries)?;
     files.sort_by(|a, b| a.path.cmp(&b.path));
