@@ -659,7 +659,7 @@ fn seal(store: &NodusStore, root: &Path, limits: SealLimits) -> Result<(LayerId,
         Ok((entries, files))
     };
     let parts: Vec<Result<Part, FsError>> = std::thread::scope(|s| {
-        let workers: Vec<_> = (0..jobs).map(|_| s.spawn(&one)).collect();
+        let workers: Vec<_> = (0..jobs).map(|_| s.spawn(one)).collect();
         workers.into_iter().map(|w| w.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
     });
     let (mut entries, mut files) = (Vec::new(), Vec::new());
