@@ -25,6 +25,8 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
+/// The store's directory of `StatCache` files. Nothing in it is needed: `gc` drops it.
+pub(crate) const STAT_CACHE: &str = "stat-cache";
 pub const EXEC: &str = ".nodusfs/x/";
 pub const LINK: &str = ".nodusfs/l/";
 pub const DIR: &str = ".nodusfs/d/";
@@ -37,6 +39,11 @@ pub enum Kind {
     Exec,
     Link,
     Dir,
+}
+
+/// An I/O error that says which file it was about.
+fn named(path: &Path, e: std::io::Error) -> FsError {
+    FsError::Io(std::io::Error::new(e.kind(), format!("{}: {e}", path.display())))
 }
 
 fn bad(msg: String) -> FsError {
@@ -609,17 +616,115 @@ pub struct SealedFile {
     pub sha256: String,
 }
 
+/// A file as the last seal of a tree read it. The same inode with the same size, modification time and change time
+/// holds the same bytes.
+#[derive(Serialize, Deserialize)]
+struct Seen {
+    stamp: [i64; 5],
+    sha256: String,
+    chunks: Vec<Addr>,
+}
+
+fn stamp(m: &std::fs::Metadata) -> [i64; 5] {
+    [m.len() as i64, m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec()]
+}
+
+/// What the last seal of one directory read, so the next one does not read unchanged files again. A host seals
+/// trees that untrusted code writes, so an entry must not outlive its bytes. Unprivileged code cannot set a file's
+/// change time, which leaves two ways to a stale entry, both closed here: a write through a memory mapping moves
+/// no time while its page is still dirty, so a file is written back before it is recorded (the next write then
+/// faults and moves it); and times are coarse, so a file changed within a second of the seal is not recorded.
+///
+/// Assumed: no `write()` or pinned-page I/O is in flight. Linux moves the times before the data lands, so a write that
+/// stalled across a seal would leave that seal's entry looking current. A host that stops its writers first has this.
+/// Model: proofs/prove_stat_cache.py.
+struct StatCache {
+    file: PathBuf,
+    dev: u64,
+    started: i64,
+    old: HashMap<u64, Seen>,
+}
+
+impl StatCache {
+    /// None where that does not hold: only ext4, xfs and btrfs are trusted (tmpfs never moves a mapped file's times).
+    #[cfg(target_os = "linux")]
+    fn open(store: &NodusStore, root: &Path) -> Option<StatCache> {
+        use sha2::{Digest, Sha256};
+        use std::os::fd::AsRawFd;
+        let root = std::fs::canonicalize(root).ok()?;
+        let dir = std::fs::File::open(&root).ok()?;
+        // SAFETY: both calls take an open descriptor, and `fs` is a plain struct that fstatfs fills.
+        let mut fs: libc::statfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstatfs(dir.as_raw_fd(), &mut fs) } != 0
+            || !matches!(fs.f_type as u64, 0xEF53 | 0x5846_5342 | 0x9123_683E)
+        {
+            return None;
+        }
+        let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64;
+        let name = chunk::hex(&Sha256::digest(root.as_os_str().as_encoded_bytes()));
+        let file = store.cfg.root.join(STAT_CACHE).join(name);
+        let old = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        Some(StatCache { file, dev: dir.metadata().ok()?.dev(), started, old })
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn open(_: &NodusStore, _: &Path) -> Option<StatCache> {
+        None
+    }
+
+    /// Whether this file may be recorded: on the same filesystem, and not changed too recently to tell apart.
+    fn records(&self, m: &std::fs::Metadata) -> bool {
+        m.is_file() && m.dev() == self.dev && m.ctime() < self.started - 1
+    }
+
+    /// Write this one file's dirty pages back, which also write-protects any mapping of them.
+    #[cfg(target_os = "linux")]
+    fn write_back(path: &Path) -> std::io::Result<()> {
+        use std::os::fd::AsRawFd;
+        let f = std::fs::File::open(path)?;
+        let all = libc::SYNC_FILE_RANGE_WAIT_BEFORE | libc::SYNC_FILE_RANGE_WRITE | libc::SYNC_FILE_RANGE_WAIT_AFTER;
+        // SAFETY: an open descriptor; offset and length zero mean the whole file.
+        match unsafe { libc::sync_file_range(f.as_raw_fd(), 0, 0, all) } {
+            0 => Ok(()),
+            _ => Err(std::io::Error::last_os_error()),
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn write_back(_: &Path) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    /// Best effort: without the file, the next seal reads everything.
+    fn save(&self, seen: &HashMap<u64, Seen>) {
+        let Some(dir) = self.file.parent() else { return };
+        let tmp = self.file.with_extension(format!("tmp{}", std::process::id()));
+        let written = std::fs::create_dir_all(dir)
+            .and_then(|()| std::fs::write(&tmp, serde_json::to_vec(seen)?))
+            .and_then(|()| std::fs::rename(&tmp, &self.file));
+        if written.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+}
+
 /// Seal the tree under `root` into a layer in `store`, within `limits`. The entry count and the stat sizes are
 /// checked before any data is read, and the bytes actually read are checked again, so a tree that grows while it
 /// is sealed cannot exceed the limit. Returns the layer and every regular file with its SHA-256.
 pub fn seal_tree_checked(store: &NodusStore, root: &Path, limits: SealLimits) -> Result<(LayerId, Vec<SealedFile>), FsError> {
-    let (layer, files, _) = seal(store, root, limits)?;
+    let (layer, files, _) = seal(store, root, limits, true)?;
     Ok((layer, files))
 }
 
-/// Also returns how many entries `walk` left out.
-fn seal(store: &NodusStore, root: &Path, limits: SealLimits) -> Result<(LayerId, Vec<SealedFile>, u64), FsError> {
+/// Also returns how many entries `walk` left out. With `remember`, reads only what changed since the last such seal.
+fn seal(
+    store: &NodusStore,
+    root: &Path,
+    limits: SealLimits,
+    remember: bool,
+) -> Result<(LayerId, Vec<SealedFile>, u64), FsError> {
     use sha2::{Digest, Sha256};
+    let cache = if remember { StatCache::open(store, root) } else { None };
     let (found, skipped) = walk(root, &[String::new()])?;
     if found.len() > limits.max_entries {
         return Err(bad(format!("tree has {} entries, over the limit of {}", found.len(), limits.max_entries)));
@@ -631,22 +736,47 @@ fn seal(store: &NodusStore, root: &Path, limits: SealLimits) -> Result<(LayerId,
     // Reading and hashing is what a seal costs, and one file does not depend on another: one worker a core.
     let jobs = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
     let (next, read) = (AtomicUsize::new(0), AtomicU64::new(0));
-    type Part = (Vec<EntryManifest>, Vec<SealedFile>);
+    type Part = (Vec<EntryManifest>, Vec<SealedFile>, Vec<(u64, Seen)>);
     let one = || -> Result<Part, FsError> {
-        let (mut entries, mut files) = (Vec::new(), Vec::new());
+        let (mut entries, mut files, mut seen) = (Vec::new(), Vec::new(), Vec::new());
         while let Some(f) = found.get(next.fetch_add(1, Ordering::Relaxed)) {
             match f {
                 Found::File { logical, path, exec, .. } => {
                     if *exec {
                         entries.push(mark(EXEC, logical));
                     }
-                    let data = std::fs::read(path)?;
-                    let size = data.len() as u64;
+                    let mut meta = std::fs::symlink_metadata(path).map_err(|e| named(path, e))?;
+                    let cache = cache.as_ref().filter(|c| c.records(&meta));
+                    let hit = cache
+                        .and_then(|c| c.old.get(&meta.ino()))
+                        .filter(|s| s.stamp == stamp(&meta) && s.chunks.iter().all(|a| store.has_chunk(a)));
+                    let mut record = hit.is_some();
+                    let data = match hit {
+                        Some(_) => None,
+                        None => {
+                            // Written back, then looked at, then read: a later change moves the time past this one.
+                            if let Some(c) = cache {
+                                if StatCache::write_back(path).is_ok() {
+                                    meta = std::fs::symlink_metadata(path).map_err(|e| named(path, e))?;
+                                    record = c.records(&meta);
+                                }
+                            }
+                            Some(std::fs::read(path).map_err(|e| named(path, e))?)
+                        }
+                    };
+                    let size = data.as_ref().map_or(meta.len(), |d| d.len() as u64);
                     if read.fetch_add(size, Ordering::Relaxed) + size > limits.max_bytes {
                         return Err(bad(format!("tree grew past the limit of {} bytes while sealing", limits.max_bytes)));
                     }
-                    let chunks = store.put_chunks(&tree_chunks(&data))?;
-                    files.push(SealedFile { path: logical.clone(), size, sha256: chunk::hex(&Sha256::digest(&data)) });
+                    let (chunks, sha256) = match (hit, &data) {
+                        (Some(s), _) => (s.chunks.clone(), s.sha256.clone()),
+                        (None, Some(d)) => (store.put_chunks(&tree_chunks(d))?, chunk::hex(&Sha256::digest(d))),
+                        (None, None) => unreachable!("a file is read unless the cache has it"),
+                    };
+                    if record {
+                        seen.push((meta.ino(), Seen { stamp: stamp(&meta), sha256: sha256.clone(), chunks: chunks.clone() }));
+                    }
+                    files.push(SealedFile { path: logical.clone(), size, sha256 });
                     entries.push(EntryManifest { path: logical.clone(), chunks, size });
                 }
                 Found::Link { logical, target } => {
@@ -656,32 +786,44 @@ fn seal(store: &NodusStore, root: &Path, limits: SealLimits) -> Result<(LayerId,
                 Found::EmptyDir { logical } => entries.push(mark(DIR, logical)),
             }
         }
-        Ok((entries, files))
+        Ok((entries, files, seen))
     };
     let parts: Vec<Result<Part, FsError>> = std::thread::scope(|s| {
         let workers: Vec<_> = (0..jobs).map(|_| s.spawn(one)).collect();
         workers.into_iter().map(|w| w.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
     });
-    let (mut entries, mut files) = (Vec::new(), Vec::new());
+    let (mut entries, mut files, mut seen) = (Vec::new(), Vec::new(), HashMap::new());
     for part in parts {
-        let (e, f) = part?;
+        let (e, f, s) = part?;
         entries.extend(e);
         files.extend(f);
+        seen.extend(s);
     }
     validate(&entries)?;
     files.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok((store.seal_entries(entries, true)?, files, skipped))
+    let layer = store.seal_entries(entries, true)?;
+    // Only once the chunks it names are stored and synced.
+    if let Some(c) = &cache {
+        c.save(&seen);
+    }
+    Ok((layer, files, skipped))
 }
 
 /// Seal the tree under `root` into a layer in `store`.
 pub fn seal_tree(store: &NodusStore, root: &Path) -> Result<LayerId, FsError> {
-    Ok(seal(store, root, SealLimits::NONE)?.0)
+    Ok(seal(store, root, SealLimits::NONE, true)?.0)
 }
 
-/// `seal_tree`, and the number of entries it could not hold.
+/// `seal_tree` of a repository that may be in use, and the number of entries it could not hold. Every file is read.
+/// One that is removed while this reads (git packs loose objects in the background) starts the walk over.
 pub fn seal_tree_counted(store: &NodusStore, root: &Path) -> Result<(LayerId, u64), FsError> {
-    let (layer, _, skipped) = seal(store, root, SealLimits::NONE)?;
-    Ok((layer, skipped))
+    let mut left = 3;
+    loop {
+        match seal(store, root, SealLimits::NONE, false) {
+            Err(FsError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound && left > 0 => left -= 1,
+            r => return r.map(|(layer, _, skipped)| (layer, skipped)),
+        }
+    }
 }
 
 /// Write a sealed tree from `store` under `dest`.
