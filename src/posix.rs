@@ -634,6 +634,10 @@ fn stamp(m: &std::fs::Metadata) -> [i64; 5] {
 /// change time, which leaves two ways to a stale entry, both closed here: a write through a memory mapping moves
 /// no time while its page is still dirty, so a file is written back before it is recorded (the next write then
 /// faults and moves it); and times are coarse, so a file changed within a second of the seal is not recorded.
+///
+/// Assumed: no `write()` or pinned-page I/O is in flight. Linux moves the times before the data lands, so a write that
+/// stalled across a seal would leave that seal's entry looking current. A host that stops its writers first has this.
+/// Model: proofs/prove_stat_cache.py.
 struct StatCache {
     file: PathBuf,
     dev: u64,
