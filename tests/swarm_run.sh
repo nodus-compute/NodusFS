@@ -107,9 +107,9 @@ rm list
 # Many tasks changing one line: reruns take turns, so every one of them gets in.
 echo 0 > count && git add count && g commit -qm count
 seq 1 4 > "$t/tasks"
-"$bin" swarm "$t/tasks" -- bash -c 'n=$(cat count); sleep 2; echo $((n + 1)) > count' '{}' 2>"$t/log" ||
+"$bin" swarm "$t/tasks" -- bash -c 'read -r n _ < count; sleep 2; echo "$((n + 1)) $0" > count' '{}' 2>"$t/log" ||
     { cat "$t/log"; fail "reruns"; }
-[ "$(cat count)" = 4 ] || fail "reruns lost a change: $(cat count)"
+[ "$(cut -d" " -f1 count)" = 4 ] || fail "reruns lost a change: $(cat count)"
 git checkout -q .
 
 # The user edits while an agent works: other lines merge, the same line is the user's.
