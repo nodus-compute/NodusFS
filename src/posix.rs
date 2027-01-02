@@ -690,6 +690,8 @@ pub fn seal_tree_checked(store: &NodusStore, root: &Path, limits: SealLimits) ->
 /// Also returns how many entries `walk` left out.
 fn seal(store: &NodusStore, root: &Path, limits: SealLimits) -> Result<(LayerId, Vec<SealedFile>, u64), FsError> {
     use sha2::{Digest, Sha256};
+    // Before the walk: the sync it does can take a while, and what the walk lists should still be there to read.
+    let cache = StatCache::open(store, root);
     let (found, skipped) = walk(root, &[String::new()])?;
     if found.len() > limits.max_entries {
         return Err(bad(format!("tree has {} entries, over the limit of {}", found.len(), limits.max_entries)));
@@ -698,7 +700,6 @@ fn seal(store: &NodusStore, root: &Path, limits: SealLimits) -> Result<(LayerId,
     if stat_bytes > limits.max_bytes {
         return Err(bad(format!("tree has {stat_bytes} bytes, over the limit of {}", limits.max_bytes)));
     }
-    let cache = StatCache::open(store, root);
     // Reading and hashing is what a seal costs, and one file does not depend on another: one worker a core.
     let jobs = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
     let (next, read) = (AtomicUsize::new(0), AtomicU64::new(0));
