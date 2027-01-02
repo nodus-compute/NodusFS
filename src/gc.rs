@@ -70,9 +70,10 @@ pub fn lock_store_wait(root: &Path) -> Result<File, FsError> {
     Ok(f)
 }
 
-/// One at a time for runs that are trying again after a conflict. Taken before, never while holding, the store's lock.
-pub fn lock_retry(root: &Path) -> Result<File, FsError> {
-    let f = std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(root.join("RETRY"))?;
+/// A queue that runs wait in: `RETRY` for those trying again, `CHECK` for those testing what they would merge. Taken in
+/// that order, and before the store's lock, never while holding it.
+pub fn lock_queue(root: &Path, name: &str) -> Result<File, FsError> {
+    let f = std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(root.join(name))?;
     f.lock()?;
     Ok(f)
 }

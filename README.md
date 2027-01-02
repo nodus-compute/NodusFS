@@ -127,6 +127,19 @@ A run that conflicts is run again on the updated repository, up to twice
 they do not conflict with each other. A rerun finds the branch holding the
 earlier attempt in `NODUSFS_PREVIOUS`.
 
+Give `swarm` (or `run`) your tests with `--check`, and broken work stays out:
+
+```sh
+nodusfs swarm --check "cargo test" tasks.txt -- claude -p --permission-mode acceptEdits
+```
+
+Before a run's changes are merged, they are merged into a scratch copy of the
+repository and the command is run there. If it fails, nothing is merged and the
+task is run again with the end of the output added to it. This catches changes
+that each work alone and break together. Checks run one at a time. On macOS the
+scratch copy is at another path, so a check that loads your code by absolute path
+(an editable install, say) tests the real repository instead.
+
 Any command works in place of `claude`. Each one gets its own copy-on-write view
 of the repository. When it succeeds, what it changed arrives in your working
 tree, uncommitted:

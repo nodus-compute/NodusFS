@@ -112,6 +112,30 @@ seq 1 4 > "$t/tasks"
 [ "$(cut -d" " -f1 count)" = 4 ] || fail "reruns lost a change: $(cat count)"
 git checkout -q .
 
+# A check: two changes that each pass alone and fail together. The second is sent back with what the check said.
+echo 1 > limit && echo 1 > used && git add limit used && g commit -qm check
+check='[ "$(cat used)" -le "$(cat limit)" ] || { echo over the limit; exit 1; }'
+echo 3 > limit && echo 2 > used && g commit -qam headroom
+"$bin" run --check "$check" -- bash -c 'sleep 2; echo 3 > used' &
+first=$!
+status=0
+"$bin" run --check "$check" -- bash -c 'echo 2 > limit; sleep 4' 2>"$t/log" || status=$?
+wait $first || fail "a change that passes the check"
+[ "$status" = 3 ] && [ "$(cat limit)" = 3 ] && [ "$(cat used)" = 3 ] && grep -q 'the check failed' "$t/log" ||
+    { cat "$t/log"; fail "a change that breaks the check was merged"; }
+git checkout -q .
+printf 'x\n' > "$t/tasks"
+echo 'test ! -e broken' > "$t/check"
+"$bin" swarm --check "sh $t/check" "$t/tasks" -- bash -c '
+    case "$0" in *"earlier attempt"*) test -f "$NODUSFS_CHECK_LOG" && echo ok > fixed ;; *) echo > broken ;; esac' \
+    2>"$t/log" || { cat "$t/log"; fail "sent back after a failed check"; }
+[ -f fixed ] && [ ! -e broken ] || fail "check feedback"
+rm fixed
+status=0
+"$bin" swarm --check false "$t/tasks" -- touch ran 2>"$t/log" || status=$?
+[ "$status" != 0 ] && [ ! -e ran ] && grep -q 'fails before any change' "$t/log" || fail "a failing check must stop the swarm"
+git add -A && { git diff --cached --quiet || g commit -qm checked; }
+
 # The user edits while an agent works: other lines merge, the same line is the user's.
 repo=$(pwd)
 run bash -c 'sleep 3; edit "s/^7$/seven/" src/lines' &

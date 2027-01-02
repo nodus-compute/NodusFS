@@ -20,8 +20,12 @@ fn bad(msg: impl Into<String>) -> FsError {
 }
 
 /// How a run behaves beyond where it runs.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub struct Options {
+    /// A shell command that must succeed, on the repository with the changes merged in, before they are merged.
+    pub check: Option<String>,
+    /// Which argument of the command is the task: after a failed check, what it said is added to it.
+    pub task_arg: Option<usize>,
     /// How many times to run the command again, on the updated repository, after its changes conflict.
     pub retries: u32,
     /// Treat two additions at the same spot as a conflict, as git does, instead of keeping both.
@@ -80,11 +84,13 @@ pub fn run(repo: Option<PathBuf>, store: Option<PathBuf>, cmd: &[String], option
         );
     }
     let first = timestamp();
-    let mut previous: Option<String> = None;
+    let mut cmd = cmd.to_vec();
+    let task = options.task_arg.and_then(|i| cmd.get(i).map(|task| (i, task.clone())));
+    let mut earlier: Vec<(&str, std::ffi::OsString)> = Vec::new();
     let mut attempt = 0;
     loop {
         // Runs that conflicted take turns: two of them working at once on the same files would conflict again.
-        let _turn = if attempt > 0 { Some(crate::gc::lock_retry(&store)?) } else { None };
+        let _turn = if attempt > 0 { Some(crate::gc::lock_queue(&store, "RETRY")?) } else { None };
         let id = if attempt == 0 { first.clone() } else { format!("{first}-retry{attempt}") };
 
         // Other agents start and merge while this one works; the lock keeps either from seeing the other half done.
@@ -97,10 +103,19 @@ pub fn run(repo: Option<PathBuf>, store: Option<PathBuf>, cmd: &[String], option
         }
         say!("nodusfs: working in {}", view.dir.display());
 
-        let status = view.command(cmd, &repo, &inside, previous.as_deref(), options)?;
+        let status = view.command(&cmd, &repo, &inside, &earlier, &options)?;
 
-        let _lock = crate::gc::lock_store_wait(&store)?;
-        let outcome = match merge_back(&view, &repo, &store, &id, status, options) {
+        // Held until the changes are merged, so that what was checked is what arrives.
+        let _turn_to_check = options.check.as_ref().map(|_| crate::gc::lock_queue(&store, "CHECK")).transpose()?;
+        let merged = (|| -> Result<Outcome, FsError> {
+            let rejected = match &options.check {
+                Some(check) if status.success() => failed_check(&view, &repo, &store, &id, check, &options)?,
+                _ => None,
+            };
+            let _lock = crate::gc::lock_store_wait(&store)?;
+            merge_back(&view, &repo, &store, &id, status, rejected, &options)
+        })();
+        let outcome = match merged {
             Ok(outcome) => outcome,
             Err(e) => {
                 say!("nodusfs: {e}");
@@ -112,13 +127,27 @@ pub fn run(repo: Option<PathBuf>, store: Option<PathBuf>, cmd: &[String], option
         match outcome {
             Outcome::Merged => return Ok(0),
             Outcome::Failed(code) => return Ok(code),
-            Outcome::Conflict(branch) if attempt < options.retries && !STOP.load(Ordering::SeqCst) => {
-                attempt += 1;
-                previous = branch;
-                say!("nodusfs: running it again on the updated repository ({attempt} of {})", options.retries);
+            Outcome::Conflict(branch) | Outcome::Rejected(branch, _) if attempt >= options.retries => {
+                let _ = branch;
+                return Ok(3);
             }
-            Outcome::Conflict(_) => return Ok(3),
+            _ if STOP.load(Ordering::SeqCst) => return Ok(3),
+            Outcome::Conflict(branch) => earlier = branch.into_iter().map(|b| ("NODUSFS_PREVIOUS", b.into())).collect(),
+            Outcome::Rejected(branch, log) => {
+                earlier = branch.into_iter().map(|b| ("NODUSFS_PREVIOUS", b.into())).collect();
+                if let Some((i, task)) = &task {
+                    let check = options.check.as_deref().unwrap_or_default();
+                    cmd[*i] = format!(
+                        "{task}\n\nAn earlier attempt at this failed `{check}` once merged with other changes. \
+                         The end of its output:\n\n{}",
+                        tail(&log)
+                    );
+                }
+                earlier.push(("NODUSFS_CHECK_LOG", log.into()));
+            }
         }
+        attempt += 1;
+        say!("nodusfs: running it again on the updated repository ({attempt} of {})", options.retries);
     }
 }
 
@@ -127,6 +156,49 @@ enum Outcome {
     /// Nothing was merged; the branch holding the work, if one could be made.
     Conflict(Option<String>),
     Failed(i32),
+    /// The check failed with the changes merged in: the branch holding the work, and what the check said.
+    Rejected(Option<String>, PathBuf),
+}
+
+/// Merge the view's changes into a fresh view of the repository and run the check there. The log, if it failed.
+fn failed_check(
+    view: &View,
+    repo: &Path,
+    store: &Path,
+    id: &str,
+    check: &str,
+    options: &Options,
+) -> Result<Option<PathBuf>, FsError> {
+    let mut paths = view.changes()?;
+    drop_ignored(repo, view.root(), &mut paths)?;
+    if paths.is_empty() {
+        return Ok(None);
+    }
+    let lock = crate::gc::lock_store_wait(store)?;
+    let candidate = View::new(repo, store, &store.join("runs").join(format!("{id}-check")))?;
+    drop(lock);
+    let undo = store.join("undo").join(format!("{id}-check"));
+    // Changes that conflict are not checked: merging them for real says so.
+    let failed = match apply::apply(view, view.root(), &paths, candidate.root(), &undo, options.strict)? {
+        Err(_) => None,
+        Ok(_) => {
+            let log = store.join("checks").join(format!("{id}.log"));
+            std::fs::create_dir_all(store.join("checks"))?;
+            say!("nodusfs: checking the changes: {check}");
+            let mut cmd: Vec<String> = ["sh", "-c", "exec >\"$0\" 2>&1; eval \"$1\""].map(String::from).into();
+            cmd.push(log.to_str().ok_or_else(|| bad("the store's path is not UTF-8"))?.to_owned());
+            cmd.push(check.to_owned());
+            (!candidate.command(&cmd, repo, Path::new(""), &[], options)?.success()).then_some(log)
+        }
+    };
+    candidate.discard()?;
+    Ok(failed)
+}
+
+/// The last few thousand bytes of a file, as text.
+fn tail(path: &Path) -> String {
+    let data = std::fs::read(path).unwrap_or_default();
+    String::from_utf8_lossy(&data[data.len().saturating_sub(4000)..]).into_owned()
 }
 
 fn merge_back(
@@ -135,13 +207,18 @@ fn merge_back(
     store: &Path,
     id: &str,
     status: std::process::ExitStatus,
-    options: Options,
+    rejected: Option<PathBuf>,
+    options: &Options,
 ) -> Result<Outcome, FsError> {
     // First, so that commits survive whatever goes wrong with the files.
     keep_commits(repo, view.root(), &format!("nodusfs/{id}"))?;
     let mut paths = view.changes()?;
     drop_ignored(repo, view.root(), &mut paths)?;
     let code = if ENDING.load(Ordering::SeqCst) { None } else { status.code() };
+    if let (Some(0), Some(log)) = (code, rejected) {
+        say!("nodusfs: the check failed, nothing merged; its output is in {}", log.display());
+        return Ok(Outcome::Rejected(keep_work(view, &paths, repo, store, id)?, log));
+    }
     Ok(match code {
         Some(0) => match apply::apply(view, view.root(), &paths, repo, &store.join("undo").join(id), options.strict)? {
             Ok(done) => {
@@ -183,6 +260,16 @@ pub fn swarm(
     let logs = store.join("swarm").join(timestamp());
     std::fs::create_dir_all(&logs)?;
     let exe = std::env::current_exe()?;
+    // A check that fails before any agent has worked would fail every task.
+    if let Some(check) = &options.check {
+        say!("nodusfs: checking the repository as it is: {check}");
+        let log = std::fs::File::create(logs.join("check.log"))?;
+        let mut sh = Command::new("sh");
+        sh.args(["-c", check]).current_dir(&repo).stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
+        if !sh.status()?.success() {
+            return Err(bad(format!("the check fails before any change, see {}", logs.join("check.log").display())));
+        }
+    }
     watch(&SIGNALS);
     say!("nodusfs: {} tasks, {jobs} at a time, logs in {}", tasks.len(), logs.display());
 
@@ -202,6 +289,10 @@ pub fn swarm(
         if options.strict {
             run.arg("--strict");
         }
+        if let Some(check) = &options.check {
+            let holds = cmd.iter().position(|a| a.contains("{}")).unwrap_or(cmd.len());
+            run.arg("--check").arg(check).arg("--task-arg").arg(holds.to_string());
+        }
         run.arg("--").args(&args).stdin(Stdio::null()).stdout(out.try_clone()?).stderr(out);
         say!("nodusfs: [{n}] started: {task}");
         let status = run.status()?;
@@ -212,8 +303,9 @@ pub fn swarm(
                 let what = last("nodusfs: ").and_then(|l| l.strip_prefix("nodusfs: ")).unwrap_or_default();
                 say!("nodusfs: [{n}] merged: {what}");
             }
-            Some(3) if last("nodusfs: conflict").is_some() => {
-                say!("nodusfs: [{n}] conflict: {task}");
+            Some(3) if last("nodusfs: conflict").or_else(|| last("nodusfs: the check failed")).is_some() => {
+                let why = if last("nodusfs: conflict") > last("nodusfs: the check failed") { "conflict" } else { "failed the check" };
+                say!("nodusfs: [{n}] {why}: {task}");
                 if let Some(how) = last("nodusfs: to merge them yourself") {
                     say!("{how}");
                 }
@@ -584,8 +676,8 @@ impl View {
         cmd: &[String],
         repo: &Path,
         inside: &Path,
-        previous: Option<&str>,
-        _options: Options,
+        envs: &[(&str, std::ffi::OsString)],
+        _options: &Options,
     ) -> Result<std::process::ExitStatus, FsError> {
         let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_encoded_bytes()).map_err(|_| bad("NUL in a path"));
         // Collected again so that an empty `inside` leaves no trailing slash in `PWD`.
@@ -593,7 +685,7 @@ impl View {
         let (from, to, cwd) = (c(&self.merged)?, c(repo)?, c(&here)?);
         let mut command = Command::new(&cmd[0]);
         command.args(&cmd[1..]).env("PWD", &here);
-        command.envs(previous.map(|branch| ("NODUSFS_PREVIOUS", branch)));
+        command.envs(envs.iter().map(|(k, v)| (k, v)));
         let bind = move || {
             let none = std::ptr::null();
             // SAFETY: every pointer is null or a NUL-terminated string owned by this closure. The calls are safe
@@ -757,8 +849,8 @@ impl View {
         cmd: &[String],
         repo: &Path,
         inside: &Path,
-        previous: Option<&str>,
-        options: Options,
+        envs: &[(&str, std::ffi::OsString)],
+        options: &Options,
     ) -> Result<std::process::ExitStatus, FsError> {
         let cwd: PathBuf = self.merged.join(inside).components().collect();
         let mut command = if options.allow_repo_writes {
@@ -772,7 +864,7 @@ impl View {
             Command::new(&cmd[0])
         };
         command.args(&cmd[1..]).current_dir(&cwd).env("PWD", &cwd);
-        command.envs(previous.map(|branch| ("NODUSFS_PREVIOUS", branch)));
+        command.envs(envs.iter().map(|(k, v)| (k, v)));
         wait(command, &cmd[0])
     }
 
