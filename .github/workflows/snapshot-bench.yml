@@ -1,0 +1,16 @@
+name: Snapshot benchmark
+on:
+  pull_request:
+    paths: [src/posix.rs, src/store.rs, bench/snapshot.sh, .github/workflows/snapshot-bench.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --release --locked --bin nodusfs
+      - run: bench/snapshot.sh target/release/nodusfs | tee -a "$GITHUB_STEP_SUMMARY"
