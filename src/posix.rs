@@ -41,6 +41,11 @@ pub enum Kind {
     Dir,
 }
 
+/// An I/O error that says which file it was about.
+fn named(path: &Path, e: std::io::Error) -> FsError {
+    FsError::Io(std::io::Error::new(e.kind(), format!("{}: {e}", path.display())))
+}
+
 fn bad(msg: String) -> FsError {
     FsError::BadLayer(msg)
 }
@@ -731,7 +736,7 @@ fn seal(store: &NodusStore, root: &Path, limits: SealLimits) -> Result<(LayerId,
                     if *exec {
                         entries.push(mark(EXEC, logical));
                     }
-                    let mut meta = std::fs::symlink_metadata(path)?;
+                    let mut meta = std::fs::symlink_metadata(path).map_err(|e| named(path, e))?;
                     let cache = cache.as_ref().filter(|c| c.records(&meta));
                     let hit = cache
                         .and_then(|c| c.old.get(&meta.ino()))
@@ -743,11 +748,11 @@ fn seal(store: &NodusStore, root: &Path, limits: SealLimits) -> Result<(LayerId,
                             // Written back, then looked at, then read: a later change moves the time past this one.
                             if let Some(c) = cache {
                                 if StatCache::write_back(path).is_ok() {
-                                    meta = std::fs::symlink_metadata(path)?;
+                                    meta = std::fs::symlink_metadata(path).map_err(|e| named(path, e))?;
                                     record = c.records(&meta);
                                 }
                             }
-                            Some(std::fs::read(path)?)
+                            Some(std::fs::read(path).map_err(|e| named(path, e))?)
                         }
                     };
                     let size = data.as_ref().map_or(meta.len(), |d| d.len() as u64);
