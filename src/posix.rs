@@ -25,6 +25,8 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
+/// The store's directory of `StatCache` files. Nothing in it is needed: `gc` drops it.
+pub(crate) const STAT_CACHE: &str = "stat-cache";
 pub const EXEC: &str = ".nodusfs/x/";
 pub const LINK: &str = ".nodusfs/l/";
 pub const DIR: &str = ".nodusfs/d/";
@@ -609,6 +611,74 @@ pub struct SealedFile {
     pub sha256: String,
 }
 
+/// A file as the last seal of a tree read it. The same inode with the same size, modification time and change time
+/// holds the same bytes.
+#[derive(Serialize, Deserialize)]
+struct Seen {
+    stamp: [i64; 5],
+    sha256: String,
+    chunks: Vec<Addr>,
+}
+
+fn stamp(m: &std::fs::Metadata) -> [i64; 5] {
+    [m.len() as i64, m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec()]
+}
+
+/// What the last seal of one directory read, so the next one does not read unchanged files again. A host seals
+/// trees that untrusted code writes, so an entry must not outlive its bytes. Unprivileged code cannot set a file's
+/// change time, which leaves two ways to a stale entry, both closed here: a write through a memory mapping moves
+/// no time while its page is still dirty, so the filesystem is synced before any time is looked at (the next write
+/// then faults and moves it); and times are coarse, so a file changed within a second of the seal is not recorded.
+struct StatCache {
+    file: PathBuf,
+    dev: u64,
+    started: i64,
+    old: HashMap<u64, Seen>,
+}
+
+impl StatCache {
+    /// None where that does not hold: only ext4, xfs and btrfs are trusted (tmpfs never moves a mapped file's times).
+    #[cfg(target_os = "linux")]
+    fn open(store: &NodusStore, root: &Path) -> Option<StatCache> {
+        use sha2::{Digest, Sha256};
+        use std::os::fd::AsRawFd;
+        let root = std::fs::canonicalize(root).ok()?;
+        let dir = std::fs::File::open(&root).ok()?;
+        // SAFETY: both calls take an open descriptor, and `fs` is a plain struct that fstatfs fills.
+        let mut fs: libc::statfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstatfs(dir.as_raw_fd(), &mut fs) } != 0
+            || !matches!(fs.f_type as u64, 0xEF53 | 0x5846_5342 | 0x9123_683E)
+        {
+            return None;
+        }
+        let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64;
+        if unsafe { libc::syncfs(dir.as_raw_fd()) } != 0 {
+            return None;
+        }
+        let name = chunk::hex(&Sha256::digest(root.as_os_str().as_encoded_bytes()));
+        let file = store.cfg.root.join(STAT_CACHE).join(name);
+        let old = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        Some(StatCache { file, dev: dir.metadata().ok()?.dev(), started, old })
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn open(_: &NodusStore, _: &Path) -> Option<StatCache> {
+        None
+    }
+
+    /// Best effort: without the file, the next seal reads everything.
+    fn save(&self, seen: &HashMap<u64, Seen>) {
+        let Some(dir) = self.file.parent() else { return };
+        let tmp = self.file.with_extension(format!("tmp{}", std::process::id()));
+        let written = std::fs::create_dir_all(dir)
+            .and_then(|()| std::fs::write(&tmp, serde_json::to_vec(seen)?))
+            .and_then(|()| std::fs::rename(&tmp, &self.file));
+        if written.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+}
+
 /// Seal the tree under `root` into a layer in `store`, within `limits`. The entry count and the stat sizes are
 /// checked before any data is read, and the bytes actually read are checked again, so a tree that grows while it
 /// is sealed cannot exceed the limit. Returns the layer and every regular file with its SHA-256.
@@ -628,25 +698,42 @@ fn seal(store: &NodusStore, root: &Path, limits: SealLimits) -> Result<(LayerId,
     if stat_bytes > limits.max_bytes {
         return Err(bad(format!("tree has {stat_bytes} bytes, over the limit of {}", limits.max_bytes)));
     }
+    let cache = StatCache::open(store, root);
     // Reading and hashing is what a seal costs, and one file does not depend on another: one worker a core.
     let jobs = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
     let (next, read) = (AtomicUsize::new(0), AtomicU64::new(0));
-    type Part = (Vec<EntryManifest>, Vec<SealedFile>);
+    type Part = (Vec<EntryManifest>, Vec<SealedFile>, Vec<(u64, Seen)>);
     let one = || -> Result<Part, FsError> {
-        let (mut entries, mut files) = (Vec::new(), Vec::new());
+        let (mut entries, mut files, mut seen) = (Vec::new(), Vec::new(), Vec::new());
         while let Some(f) = found.get(next.fetch_add(1, Ordering::Relaxed)) {
             match f {
                 Found::File { logical, path, exec, .. } => {
                     if *exec {
                         entries.push(mark(EXEC, logical));
                     }
-                    let data = std::fs::read(path)?;
-                    let size = data.len() as u64;
+                    // Looked at before the read: a change during the read moves the time past what is recorded.
+                    let meta = std::fs::symlink_metadata(path)?;
+                    let cached = cache.as_ref().filter(|c| meta.is_file() && meta.dev() == c.dev);
+                    let hit = cached
+                        .and_then(|c| c.old.get(&meta.ino()))
+                        .filter(|s| s.stamp == stamp(&meta) && s.chunks.iter().all(|a| store.has_chunk(a)));
+                    let data = match hit {
+                        Some(_) => None,
+                        None => Some(std::fs::read(path)?),
+                    };
+                    let size = data.as_ref().map_or(meta.len(), |d| d.len() as u64);
                     if read.fetch_add(size, Ordering::Relaxed) + size > limits.max_bytes {
                         return Err(bad(format!("tree grew past the limit of {} bytes while sealing", limits.max_bytes)));
                     }
-                    let chunks = store.put_chunks(&tree_chunks(&data))?;
-                    files.push(SealedFile { path: logical.clone(), size, sha256: chunk::hex(&Sha256::digest(&data)) });
+                    let (chunks, sha256) = match (hit, &data) {
+                        (Some(s), _) => (s.chunks.clone(), s.sha256.clone()),
+                        (None, Some(d)) => (store.put_chunks(&tree_chunks(d))?, chunk::hex(&Sha256::digest(d))),
+                        (None, None) => unreachable!("a file is read unless the cache has it"),
+                    };
+                    if cached.is_some_and(|c| meta.ctime() < c.started - 1) {
+                        seen.push((meta.ino(), Seen { stamp: stamp(&meta), sha256: sha256.clone(), chunks: chunks.clone() }));
+                    }
+                    files.push(SealedFile { path: logical.clone(), size, sha256 });
                     entries.push(EntryManifest { path: logical.clone(), chunks, size });
                 }
                 Found::Link { logical, target } => {
@@ -656,21 +743,27 @@ fn seal(store: &NodusStore, root: &Path, limits: SealLimits) -> Result<(LayerId,
                 Found::EmptyDir { logical } => entries.push(mark(DIR, logical)),
             }
         }
-        Ok((entries, files))
+        Ok((entries, files, seen))
     };
     let parts: Vec<Result<Part, FsError>> = std::thread::scope(|s| {
         let workers: Vec<_> = (0..jobs).map(|_| s.spawn(one)).collect();
         workers.into_iter().map(|w| w.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
     });
-    let (mut entries, mut files) = (Vec::new(), Vec::new());
+    let (mut entries, mut files, mut seen) = (Vec::new(), Vec::new(), HashMap::new());
     for part in parts {
-        let (e, f) = part?;
+        let (e, f, s) = part?;
         entries.extend(e);
         files.extend(f);
+        seen.extend(s);
     }
     validate(&entries)?;
     files.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok((store.seal_entries(entries, true)?, files, skipped))
+    let layer = store.seal_entries(entries, true)?;
+    // Only once the chunks it names are stored and synced.
+    if let Some(c) = &cache {
+        c.save(&seen);
+    }
+    Ok((layer, files, skipped))
 }
 
 /// Seal the tree under `root` into a layer in `store`.

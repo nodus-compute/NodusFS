@@ -203,6 +203,8 @@ pub fn gc(root: &Path, opts: &GcOptions) -> Result<GcReport, FsError> {
     report.live_chunks = live.len();
     if !opts.dry_run {
         prune_trees(root, &keep)?;
+        // It names chunks this run may remove, and directories that may be gone.
+        let _ = std::fs::remove_dir_all(root.join(crate::posix::STAT_CACHE));
     }
 
     // Plan the segments.
