@@ -127,10 +127,7 @@ pub fn run(repo: Option<PathBuf>, store: Option<PathBuf>, cmd: &[String], option
         match outcome {
             Outcome::Merged => return Ok(0),
             Outcome::Failed(code) => return Ok(code),
-            Outcome::Conflict(branch) | Outcome::Rejected(branch, _) if attempt >= options.retries => {
-                let _ = branch;
-                return Ok(3);
-            }
+            Outcome::Conflict(_) | Outcome::Rejected(..) if attempt >= options.retries => return Ok(3),
             _ if STOP.load(Ordering::SeqCst) => return Ok(3),
             Outcome::Conflict(branch) => earlier = branch.into_iter().map(|b| ("NODUSFS_PREVIOUS", b.into())).collect(),
             Outcome::Rejected(branch, log) => {
