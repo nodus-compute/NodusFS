@@ -12,5 +12,22 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: cargo build --release --locked --bin nodusfs
-      - run: bench/snapshot.sh target/release/nodusfs | tee -a "$GITHUB_STEP_SUMMARY"
+        with:
+          fetch-depth: 0
+      # This change against what it starts from, turn about on one machine: runners differ too much to compare two.
+      - name: Build both
+        run: |
+          cargo build --release --locked --bin nodusfs
+          cp target/release/nodusfs /tmp/after
+          git checkout -q ${{ github.event.pull_request.base.sha || 'HEAD~1' }} -- src Cargo.toml Cargo.lock
+          cargo build --release --locked --bin nodusfs
+          cp target/release/nodusfs /tmp/before
+          git checkout -q HEAD -- src Cargo.toml Cargo.lock
+      - name: Measure
+        run: |
+          for round in 1 2 3; do
+            for which in before after; do
+              echo "### $which, round $round" | tee -a "$GITHUB_STEP_SUMMARY"
+              bench/snapshot.sh "/tmp/$which" | tee -a "$GITHUB_STEP_SUMMARY"
+            done
+          done
