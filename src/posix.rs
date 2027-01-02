@@ -627,8 +627,8 @@ fn stamp(m: &std::fs::Metadata) -> [i64; 5] {
 /// What the last seal of one directory read, so the next one does not read unchanged files again. A host seals
 /// trees that untrusted code writes, so an entry must not outlive its bytes. Unprivileged code cannot set a file's
 /// change time, which leaves two ways to a stale entry, both closed here: a write through a memory mapping moves
-/// no time while its page is still dirty, so the filesystem is synced before any time is looked at (the next write
-/// then faults and moves it); and times are coarse, so a file changed within a second of the seal is not recorded.
+/// no time while its page is still dirty, so a file is written back before it is recorded (the next write then
+/// faults and moves it); and times are coarse, so a file changed within a second of the seal is not recorded.
 struct StatCache {
     file: PathBuf,
     dev: u64,
@@ -652,9 +652,6 @@ impl StatCache {
             return None;
         }
         let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64;
-        if unsafe { libc::syncfs(dir.as_raw_fd()) } != 0 {
-            return None;
-        }
         let name = chunk::hex(&Sha256::digest(root.as_os_str().as_encoded_bytes()));
         let file = store.cfg.root.join(STAT_CACHE).join(name);
         let old = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
@@ -664,6 +661,29 @@ impl StatCache {
     #[cfg(not(target_os = "linux"))]
     fn open(_: &NodusStore, _: &Path) -> Option<StatCache> {
         None
+    }
+
+    /// Whether this file may be recorded: on the same filesystem, and not changed too recently to tell apart.
+    fn records(&self, m: &std::fs::Metadata) -> bool {
+        m.is_file() && m.dev() == self.dev && m.ctime() < self.started - 1
+    }
+
+    /// Write this one file's dirty pages back, which also write-protects any mapping of them.
+    #[cfg(target_os = "linux")]
+    fn write_back(path: &Path) -> std::io::Result<()> {
+        use std::os::fd::AsRawFd;
+        let f = std::fs::File::open(path)?;
+        let all = libc::SYNC_FILE_RANGE_WAIT_BEFORE | libc::SYNC_FILE_RANGE_WRITE | libc::SYNC_FILE_RANGE_WAIT_AFTER;
+        // SAFETY: an open descriptor; offset and length zero mean the whole file.
+        match unsafe { libc::sync_file_range(f.as_raw_fd(), 0, 0, all) } {
+            0 => Ok(()),
+            _ => Err(std::io::Error::last_os_error()),
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn write_back(_: &Path) -> std::io::Result<()> {
+        Ok(())
     }
 
     /// Best effort: without the file, the next seal reads everything.
@@ -690,7 +710,6 @@ pub fn seal_tree_checked(store: &NodusStore, root: &Path, limits: SealLimits) ->
 /// Also returns how many entries `walk` left out.
 fn seal(store: &NodusStore, root: &Path, limits: SealLimits) -> Result<(LayerId, Vec<SealedFile>, u64), FsError> {
     use sha2::{Digest, Sha256};
-    // Before the walk: the sync it does can take a while, and what the walk lists should still be there to read.
     let cache = StatCache::open(store, root);
     let (found, skipped) = walk(root, &[String::new()])?;
     if found.len() > limits.max_entries {
@@ -712,15 +731,24 @@ fn seal(store: &NodusStore, root: &Path, limits: SealLimits) -> Result<(LayerId,
                     if *exec {
                         entries.push(mark(EXEC, logical));
                     }
-                    // Looked at before the read: a change during the read moves the time past what is recorded.
-                    let meta = std::fs::symlink_metadata(path)?;
-                    let cached = cache.as_ref().filter(|c| meta.is_file() && meta.dev() == c.dev);
-                    let hit = cached
+                    let mut meta = std::fs::symlink_metadata(path)?;
+                    let cache = cache.as_ref().filter(|c| c.records(&meta));
+                    let hit = cache
                         .and_then(|c| c.old.get(&meta.ino()))
                         .filter(|s| s.stamp == stamp(&meta) && s.chunks.iter().all(|a| store.has_chunk(a)));
+                    let mut record = hit.is_some();
                     let data = match hit {
                         Some(_) => None,
-                        None => Some(std::fs::read(path)?),
+                        None => {
+                            // Written back, then looked at, then read: a later change moves the time past this one.
+                            if let Some(c) = cache {
+                                if StatCache::write_back(path).is_ok() {
+                                    meta = std::fs::symlink_metadata(path)?;
+                                    record = c.records(&meta);
+                                }
+                            }
+                            Some(std::fs::read(path)?)
+                        }
                     };
                     let size = data.as_ref().map_or(meta.len(), |d| d.len() as u64);
                     if read.fetch_add(size, Ordering::Relaxed) + size > limits.max_bytes {
@@ -731,7 +759,7 @@ fn seal(store: &NodusStore, root: &Path, limits: SealLimits) -> Result<(LayerId,
                         (None, Some(d)) => (store.put_chunks(&tree_chunks(d))?, chunk::hex(&Sha256::digest(d))),
                         (None, None) => unreachable!("a file is read unless the cache has it"),
                     };
-                    if cached.is_some_and(|c| meta.ctime() < c.started - 1) {
+                    if record {
                         seen.push((meta.ino(), Seen { stamp: stamp(&meta), sha256: sha256.clone(), chunks: chunks.clone() }));
                     }
                     files.push(SealedFile { path: logical.clone(), size, sha256 });
