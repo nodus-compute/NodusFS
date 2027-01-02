@@ -660,10 +660,16 @@ pub fn seal_tree(store: &NodusStore, root: &Path) -> Result<LayerId, FsError> {
     Ok(seal(store, root, SealLimits::NONE)?.0)
 }
 
-/// `seal_tree`, and the number of entries it could not hold.
+/// `seal_tree` of a repository that may be in use, and the number of entries it could not hold. A file that is removed
+/// while this reads (git packs loose objects in the background) starts the walk over.
 pub fn seal_tree_counted(store: &NodusStore, root: &Path) -> Result<(LayerId, u64), FsError> {
-    let (layer, _, skipped) = seal(store, root, SealLimits::NONE)?;
-    Ok((layer, skipped))
+    let mut left = 3;
+    loop {
+        match seal(store, root, SealLimits::NONE) {
+            Err(FsError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound && left > 0 => left -= 1,
+            r => return r.map(|(layer, _, skipped)| (layer, skipped)),
+        }
+    }
 }
 
 /// Write a sealed tree from `store` under `dest`.
