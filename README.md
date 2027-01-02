@@ -122,9 +122,10 @@ nodusfs swarm --jobs 3 tasks.txt -- claude -p --permission-mode acceptEdits
 Each task is added as the command's last argument, or replaces `{}` in it (use
 `{}` if an option such as `--allowedTools` would swallow a trailing argument).
 Each run has its own log, and a summary says what merged, conflicted or failed.
-A run that conflicts is run once more on the updated repository
-(`--retry N`; `nodusfs run` does not retry unless asked). On the second attempt
-`NODUSFS_PREVIOUS` names the branch holding the first.
+A run that conflicts is run again on the updated repository, up to twice
+(`--retry N`; `nodusfs run` does not retry unless asked). Reruns take turns, so
+they do not conflict with each other. A rerun finds the branch holding the
+earlier attempt in `NODUSFS_PREVIOUS`.
 
 Any command works in place of `claude`. Each one gets its own copy-on-write view
 of the repository. When it succeeds, what it changed arrives in your working
@@ -134,6 +135,12 @@ tree, uncommitted:
   started from, what it wrote, and what your repository holds now. Edits you or
   another agent made meanwhile are kept. Changes to different lines of one file
   merge, as in git.
+- **Two additions at the same spot are both kept.** Agents often add tests,
+  functions or entries at the end of the same file, which git calls a conflict.
+  NodusFS keeps both blocks, the one merged first on top, and names the file in
+  its message. Both can carry the same line, such as an import, so run your
+  tests. This never applies when an existing line was changed or removed, or to
+  JSON and lock files. `--strict` turns it off.
 - **All or nothing.** If one file conflicts, or the command fails, none of that
   run is merged. Its changes are kept on a `nodusfs/<id>-changes` branch, and
   the message gives the command to merge them yourself:

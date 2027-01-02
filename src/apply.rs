@@ -176,6 +176,8 @@ pub struct Applied {
     pub changes: usize,
     /// Files changed on both sides, on different lines.
     pub merged: usize,
+    /// Files where both sides added lines at the same spot, and both additions were kept.
+    pub both: Vec<String>,
 }
 
 /// Whether everything in the repository directory `p` is something the view removes and nobody else touched.
@@ -194,9 +196,44 @@ fn emptied(base: &dyn Base, repo: &Path, p: &str, paths: &BTreeSet<String>) -> R
     Ok(true)
 }
 
+/// Longer than any line of conflict markers a real file holds.
+const MARKER: usize = 64;
+
+/// Where both sides only added lines at the same spot, keep both: `ours` (already in the repository) first. `None` if
+/// any conflicting region changed or removed a line. Not for JSON or lock files, which two additions can break.
+fn keep_both(p: &str, sides: [&[u8]; 3]) -> Option<Vec<u8>> {
+    let name = p.rsplit('/').next().unwrap_or(p);
+    let marked = |data: &[u8]| data.windows(MARKER).any(|w| b"<|=>".iter().any(|&c| w.iter().all(|&b| b == c)));
+    // A last line without a newline would be joined to what follows it.
+    let unfinished = |data: &[u8]| !data.is_empty() && !data.ends_with(b"\n");
+    if name.ends_with(".json") || name.contains("lock") || sides.iter().any(|d| unfinished(d) || marked(d)) {
+        return None;
+    }
+    let [base, ours, theirs] = sides;
+    let conflicted = diffy::MergeOptions::new().set_conflict_marker_length(MARKER).merge_bytes(base, ours, theirs).err()?;
+    // Which part of a conflict the next line belongs to: outside one, ours, original, theirs.
+    let (mut out, mut part) = (Vec::new(), 0);
+    for line in conflicted.split_inclusive(|&b| b == b'\n') {
+        let marker = line.len() > MARKER && line[1..MARKER].iter().all(|&b| b == line[0]);
+        match (part, line.first()) {
+            (0, Some(b'<')) if marker => part = 1,
+            (1, Some(b'|')) if marker => part = 2,
+            (2, Some(b'=')) if marker => part = 3,
+            (3, Some(b'>')) if marker => part = 0,
+            // A line in the original: something there was changed or removed, so this is not only two additions.
+            (2, _) => return None,
+            _ => out.extend_from_slice(line),
+        }
+    }
+    Some(out)
+}
+
+/// Contents, executable bit, and whether two additions were kept.
+type Merged = (Vec<u8>, bool, bool);
+
 /// A three-way line merge of regular text files, as git does. `None` when that is not what these are, or the same
-/// lines changed on both sides.
-fn merge_lines(was: Option<&Path>, now: Option<&Path>, new: &Path) -> Result<Option<(Vec<u8>, bool)>, FsError> {
+/// lines changed on both sides. With `strict` off, two additions at the same spot are not a conflict.
+fn merge_lines(p: &str, was: Option<&Path>, now: Option<&Path>, new: &Path, strict: bool) -> Result<Option<Merged>, FsError> {
     let (Some(was), Some(now)) = (was, now) else { return Ok(None) };
     let (Some(Kind::File { exec: was_exec }), Some(Kind::File { exec: now_exec }), Some(Kind::File { exec: new_exec })) =
         (kind(Some(was)), kind(Some(now)), kind(Some(new)))
@@ -210,7 +247,11 @@ fn merge_lines(was: Option<&Path>, now: Option<&Path>, new: &Path) -> Result<Opt
     }
     // Whichever side changed the executable bit wins.
     let exec = if new_exec == was_exec { now_exec } else { new_exec };
-    Ok(diffy::merge_bytes(&base, &ours, &theirs).ok().map(|data| (data, exec)))
+    Ok(match diffy::merge_bytes(&base, &ours, &theirs) {
+        Ok(data) => Some((data, exec, false)),
+        Err(_) if !strict => keep_both(p, [&base, &ours, &theirs]).map(|data| (data, exec, true)),
+        Err(_) => None,
+    })
 }
 
 /// What is at a path, cheap to compare: a save by anyone else changes it. Directories only by kind, since applying
@@ -289,6 +330,7 @@ pub fn apply(
     paths: &BTreeSet<String>,
     repo: &Path,
     undo: &Path,
+    strict: bool,
 ) -> Result<Result<Applied, Vec<String>>, FsError> {
     let (mut plan, mut conflicts, mut out) = (Vec::new(), Vec::new(), Applied::default());
     'paths: for p in paths {
@@ -333,8 +375,11 @@ pub fn apply(
             }
         } else if same(now.as_deref(), was.as_deref())? {
             plan.push((p, seen, Action::Copy));
-        } else if let Some((data, exec)) = merge_lines(was.as_deref(), now.as_deref(), &is)? {
+        } else if let Some((data, exec, both)) = merge_lines(p, was.as_deref(), now.as_deref(), &is, strict)? {
             out.merged += 1;
+            if both {
+                out.both.push(p.clone());
+            }
             plan.push((p, seen, Action::Write(data, exec)));
         } else {
             conflicts.push(p.clone());

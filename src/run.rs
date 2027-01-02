@@ -24,6 +24,8 @@ fn bad(msg: impl Into<String>) -> FsError {
 pub struct Options {
     /// How many times to run the command again, on the updated repository, after its changes conflict.
     pub retries: u32,
+    /// Treat two additions at the same spot as a conflict, as git does, instead of keeping both.
+    pub strict: bool,
     /// macOS: let the command write to the real repository by absolute path.
     pub allow_repo_writes: bool,
 }
@@ -81,6 +83,8 @@ pub fn run(repo: Option<PathBuf>, store: Option<PathBuf>, cmd: &[String], option
     let mut previous: Option<String> = None;
     let mut attempt = 0;
     loop {
+        // Runs that conflicted take turns: two of them working at once on the same files would conflict again.
+        let _turn = if attempt > 0 { Some(crate::gc::lock_retry(&store)?) } else { None };
         let id = if attempt == 0 { first.clone() } else { format!("{first}-retry{attempt}") };
 
         // Other agents start and merge while this one works; the lock keeps either from seeing the other half done.
@@ -96,7 +100,7 @@ pub fn run(repo: Option<PathBuf>, store: Option<PathBuf>, cmd: &[String], option
         let status = view.command(cmd, &repo, &inside, previous.as_deref(), options)?;
 
         let _lock = crate::gc::lock_store_wait(&store)?;
-        let outcome = match merge_back(&view, &repo, &store, &id, status) {
+        let outcome = match merge_back(&view, &repo, &store, &id, status, options) {
             Ok(outcome) => outcome,
             Err(e) => {
                 say!("nodusfs: {e}");
@@ -125,16 +129,28 @@ enum Outcome {
     Failed(i32),
 }
 
-fn merge_back(view: &View, repo: &Path, store: &Path, id: &str, status: std::process::ExitStatus) -> Result<Outcome, FsError> {
+fn merge_back(
+    view: &View,
+    repo: &Path,
+    store: &Path,
+    id: &str,
+    status: std::process::ExitStatus,
+    options: Options,
+) -> Result<Outcome, FsError> {
     // First, so that commits survive whatever goes wrong with the files.
     keep_commits(repo, view.root(), &format!("nodusfs/{id}"))?;
     let mut paths = view.changes()?;
     drop_ignored(repo, view.root(), &mut paths)?;
     let code = if ENDING.load(Ordering::SeqCst) { None } else { status.code() };
     Ok(match code {
-        Some(0) => match apply::apply(view, view.root(), &paths, repo, &store.join("undo").join(id))? {
+        Some(0) => match apply::apply(view, view.root(), &paths, repo, &store.join("undo").join(id), options.strict)? {
             Ok(done) => {
-                say!("nodusfs: {} paths changed in {} ({} line-merged)", done.changes, repo.display(), done.merged);
+                let both = if done.both.is_empty() {
+                    String::new()
+                } else {
+                    format!("; kept both additions in {}", done.both.join(", "))
+                };
+                say!("nodusfs: {} paths changed in {} ({} line-merged{both})", done.changes, repo.display(), done.merged);
                 Outcome::Merged
             }
             Err(conflicts) => {
@@ -182,6 +198,9 @@ pub fn swarm(
         run.arg("--retry").arg(options.retries.to_string());
         if options.allow_repo_writes {
             run.arg("--allow-repo-writes");
+        }
+        if options.strict {
+            run.arg("--strict");
         }
         run.arg("--").args(&args).stdin(Stdio::null()).stdout(out.try_clone()?).stderr(out);
         say!("nodusfs: [{n}] started: {task}");

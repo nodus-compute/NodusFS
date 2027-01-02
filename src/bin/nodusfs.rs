@@ -143,17 +143,19 @@ fn swarm(cmd: &str, a: &Args) {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn run_agent(argv: &[String], swarm: bool) {
     let split = argv.iter().position(|a| a == "--").unwrap_or_else(|| die("run needs -- CMD..."));
-    let (a, cmd) = (parse(&argv[..split], &["allow-repo-writes"]), &argv[split + 1..]);
+    let (a, cmd) = (parse(&argv[..split], &["allow-repo-writes", "strict"]), &argv[split + 1..]);
     let known = ["repo", "store", "retry", "jobs"];
     if cmd.is_empty() || a.rest.len() != usize::from(swarm) || a.opts.keys().any(|k| !known.contains(&k.as_str())) {
-        die("usage: nodusfs run [--repo DIR] [--store DIR] [--retry N] [--allow-repo-writes] -- CMD...\n       \
+        die("usage: nodusfs run [--repo DIR] [--store DIR] [--retry N] [--strict] [--allow-repo-writes] -- CMD...\n       \
              nodusfs swarm [--jobs N] [the options of run] TASKS_FILE -- CMD...");
     }
     let path = |k: &str| a.opts.get(k).map(PathBuf::from);
     let options = nodusfs::run::Options {
-        // A swarm's tasks conflict with each other in the ordinary course: one more go is the default there.
-        retries: a.num("retry", u64::from(swarm)) as u32,
-        allow_repo_writes: !a.flags.is_empty(),
+        // A swarm's tasks conflict with each other in the ordinary course: trying again is the default there. Twice,
+        // since a first attempt that finishes late can still get in a rerun's way.
+        retries: a.num("retry", if swarm { 2 } else { 0 }) as u32,
+        strict: a.flags.iter().any(|f| f == "strict"),
+        allow_repo_writes: a.flags.iter().any(|f| f == "allow-repo-writes"),
     };
     let code = if swarm {
         let jobs = a.num("jobs", 4) as usize;
