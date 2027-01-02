@@ -144,13 +144,15 @@ fn swarm(cmd: &str, a: &Args) {
 fn run_agent(argv: &[String], swarm: bool) {
     let split = argv.iter().position(|a| a == "--").unwrap_or_else(|| die("run needs -- CMD..."));
     let (a, cmd) = (parse(&argv[..split], &["allow-repo-writes", "strict"]), &argv[split + 1..]);
-    let known = ["repo", "store", "retry", "jobs"];
+    let known = ["repo", "store", "retry", "jobs", "check", "task-arg"];
     if cmd.is_empty() || a.rest.len() != usize::from(swarm) || a.opts.keys().any(|k| !known.contains(&k.as_str())) {
-        die("usage: nodusfs run [--repo DIR] [--store DIR] [--retry N] [--strict] [--allow-repo-writes] -- CMD...\n       \
+        die("usage: nodusfs run [--repo DIR] [--store DIR] [--retry N] [--check CMD] [--strict] [--allow-repo-writes] -- CMD...\n       \
              nodusfs swarm [--jobs N] [the options of run] TASKS_FILE -- CMD...");
     }
     let path = |k: &str| a.opts.get(k).map(PathBuf::from);
     let options = nodusfs::run::Options {
+        check: a.opts.get("check").cloned(),
+        task_arg: a.opts.contains_key("task-arg").then(|| a.num("task-arg", 0) as usize),
         // A swarm's tasks conflict with each other in the ordinary course: trying again is the default there. Twice,
         // since a first attempt that finishes late can still get in a rerun's way.
         retries: a.num("retry", if swarm { 2 } else { 0 }) as u32,
