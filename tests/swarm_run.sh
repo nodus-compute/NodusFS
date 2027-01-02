@@ -62,6 +62,29 @@ git cherry-pick --no-commit "$branch" || fail "cherry-pick of saved work"
 [ "$(git diff --cached --name-status | tr '\t\n' '  ')" = "A extra D link M src/lines " ] || fail "saved branch contents"
 git reset -q --hard
 
+# Two agents adding at the same spot: both additions are kept, in the order they arrived. Not with --strict, not when
+# a line was also changed, and not in JSON.
+run bash -c 'sleep 2; printf "mine\n" >> src/lines' &
+first=$!
+run bash -c 'printf "theirs\n" >> src/lines; sleep 4' 2>"$t/log"
+wait $first
+[ "$(tail -2 src/lines | tr '\n' ' ')" = "mine theirs " ] && grep -q 'kept both additions in src/lines' "$t/log" ||
+    { cat "$t/log"; fail "keep both additions"; }
+git checkout -q .
+conflicts() { # what the first agent does, what the second does, options for the second
+    run bash -c "sleep 1; $1" &
+    first=$!
+    local status=0
+    "$bin" run $3 -- bash -c "$2; sleep 3" || status=$?
+    wait $first
+    git checkout -q .
+    [ "$status" = 3 ] || fail "expected a conflict ($3 $2), got $status"
+}
+conflicts 'echo a >> src/lines' 'echo b >> src/lines' --strict
+conflicts 'edit "s/^20$/twenty/" src/lines' 'echo b >> src/lines' ''
+echo '[' > list.json && git add list.json && g commit -qm json
+conflicts 'echo 1 >> list.json' 'echo 2 >> list.json' ''
+
 # With a retry, the command runs again on the updated repository, told where its first attempt is.
 run bash -c 'sleep 1; edit "s/^5$/five/" src/lines' &
 first=$!
@@ -73,13 +96,21 @@ wait $first
 grep -qx both src/lines || fail "retried on the updated file"
 git checkout -q .
 
-# A swarm: one run per task. Two tasks append to one file, so one must be run again; the third fails.
+# A swarm: one run per task. Two tasks append to one file, and with --strict one must be run again; the third fails.
 printf '# tasks\na\n\nb\n#c\n' > "$t/tasks"
 status=0
-"$bin" swarm "$t/tasks" -- bash -c '[ "$0" != "#c" ] || exit 7; echo "$0" >> list; sleep 2' '{}' 2>"$t/log" || status=$?
+"$bin" swarm --strict "$t/tasks" -- bash -c '[ "$0" != "#c" ] || exit 7; echo "$0" >> list; sleep 2' '{}' 2>"$t/log" || status=$?
 [ "$status" = 1 ] && grep -q '2 of 3 tasks merged' "$t/log" || { cat "$t/log"; fail "swarm"; }
 [ "$(sort list | tr '\n' ' ')" = "a b " ] || fail "swarm results"
 rm list
+
+# Many tasks changing one line: reruns take turns, so every one of them gets in.
+echo 0 > count && git add count && g commit -qm count
+seq 1 4 > "$t/tasks"
+"$bin" swarm "$t/tasks" -- bash -c 'n=$(cat count); sleep 2; echo $((n + 1)) > count' '{}' 2>"$t/log" ||
+    { cat "$t/log"; fail "reruns"; }
+[ "$(cat count)" = 4 ] || fail "reruns lost a change: $(cat count)"
+git checkout -q .
 
 # The user edits while an agent works: other lines merge, the same line is the user's.
 repo=$(pwd)

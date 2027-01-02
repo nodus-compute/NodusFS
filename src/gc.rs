@@ -70,6 +70,13 @@ pub fn lock_store_wait(root: &Path) -> Result<File, FsError> {
     Ok(f)
 }
 
+/// One at a time for runs that are trying again after a conflict. Taken before, never while holding, the store's lock.
+pub fn lock_retry(root: &Path) -> Result<File, FsError> {
+    let f = std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(root.join("RETRY"))?;
+    f.lock()?;
+    Ok(f)
+}
+
 /// Keep `layer` (and every chunk it uses) through gc until it is unpinned. The layer must be in the store.
 pub fn pin(root: &Path, layer: &LayerId) -> Result<(), FsError> {
     if !valid_id(&layer.0) || !root.join("layers").join(format!("{}.json", layer.0)).exists() {
